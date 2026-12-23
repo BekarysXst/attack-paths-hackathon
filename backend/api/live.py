@@ -29,11 +29,15 @@ from backend.snapshots.facts import evaluate_manual_fact_status
 
 @dataclass(frozen=True, slots=True)
 class CurrentState:
-    """Facts and freshness observed at one moment."""
+    """Facts and freshness observed at one moment.
+
+    `revision` grows with every change of the lab, so a state that came back is a new one.
+    """
 
     coverage: list[NodeCoverage]
     facts: list[Fact]
     fingerprint: str
+    revision: int
 
     @property
     def all_fresh(self) -> bool:
@@ -76,6 +80,8 @@ class LiveTracker:
         self._facts_key: tuple[object, ...] | None = None
         self._facts: list[Fact] = []
         self._fingerprint = ""
+        self._signature: object = None
+        self._revision = 0
         self._drift_key: tuple[object, ...] | None = None
         self._drift: Drift | None = None
 
@@ -101,7 +107,16 @@ class LiveTracker:
                     self._facts = snapshot.facts
                     self._fingerprint = facts_fingerprint(snapshot.facts)
                     self._facts_key = key
-            return CurrentState(coverage=coverage, facts=self._facts, fingerprint=self._fingerprint)
+            signature = (self._fingerprint, tuple(sorted(coverage_signature(coverage).items())))
+            if signature != self._signature:
+                self._signature = signature
+                self._revision += 1
+            return CurrentState(
+                coverage=coverage,
+                facts=self._facts,
+                fingerprint=self._fingerprint,
+                revision=self._revision,
+            )
 
     def drift_from(self, snapshot_id: str, current: CurrentState) -> Drift | None:
         """Compare the current state with a stored snapshot; None if it does not exist."""

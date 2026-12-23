@@ -25,6 +25,7 @@ from test_api import (
 )
 
 from backend.api import ApiSettings, create_app
+from backend.api.checks import start_check
 from backend.api.monitor import watch_operations_once
 from backend.api.state import AppState
 from backend.contracts import (
@@ -327,6 +328,29 @@ def test_first_check_starts_itself_and_repeats_only_on_change(
         assert lab["live"]["changed_since_snapshot"] is False
 
 
+def test_state_that_came_back_is_checked_again_at_once(
+    tmp_path: Path, inv: InventoryConfig
+) -> None:
+    """A -> B -> A where B was published by somebody else's check must not wait a minute."""
+    settings = replace(AUTO, report_wait_sec=5.0)
+    with _lab(tmp_path, settings) as (client, state):
+        _push_baseline_six_nodes(client, inv)
+        _wait_until(lambda: _snapshot_count(state) == 1 and _idle(state))
+        _push(client, _dev_report(inv, trusted=False))
+        _wait_until(lambda: _snapshot_count(state) == 2 and _idle(state))
+        _push(client, _dev_report(inv, trusted=True))
+        _wait_until(lambda: _snapshot_count(state) == 3 and _idle(state))
+
+        start_check(state, "db_any")
+        _push(client, _dev_report(inv, trusted=False))
+        _push_baseline_six_nodes(client, inv, exclude={"dev"})
+        _wait_until(lambda: _snapshot_count(state) == 4 and _idle(state))
+
+        _push(client, _dev_report(inv, trusted=True))
+        _wait_until(lambda: _snapshot_count(state) == 5 and _idle(state))
+        assert client.get("/api/v1/lab").json()["live"]["changed_since_snapshot"] is False
+
+
 def test_silent_node_is_noticed_without_any_request(tmp_path: Path, inv: InventoryConfig) -> None:
     with _lab(tmp_path, AUTO) as (client, state):
         _push_baseline_six_nodes(client, inv)
@@ -372,11 +396,12 @@ def test_automatic_green_waits_for_fresh_reports(tmp_path: Path, inv: InventoryC
         for payload in (_dev_report(inv, trusted=False), _app_report(inv, open_ssh=False)):
             _push(client, payload)
             _wait_until(lambda: _idle(state) or state.waiting_checks)
-        _push_baseline_six_nodes(client, inv, include_paths=False)
         _wait_until(lambda: state.waiting_checks)
+        _push_baseline_six_nodes(client, inv, include_paths=False, exclude={"db"})
+        time.sleep(0.2)
+        assert state.waiting_checks, "one node has not confirmed yet"
         before = client.get("/api/v1/snapshots").json()["items"][0]
         assert before["found_confirmed_count"] > 0
-        time.sleep(0.05)
         _push_baseline_six_nodes(client, inv, include_paths=False)
         _wait_until(
             lambda: client.get("/api/v1/snapshots").json()["items"][0]["found_confirmed_count"] == 0

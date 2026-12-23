@@ -308,13 +308,16 @@ def maybe_start_auto_check(
     """Start a check when the lab differs by meaning from the latest snapshot.
 
     Nothing is started while another check runs, within the minimum gap after the previous
-    automatic one, or twice for the same state within the retry interval. The last rule keeps the
+    automatic one, or twice for an unchanged state within the retry interval. The last rule keeps the
     database from growing when a check cannot remove the difference (a node that answers too late).
     `changed_operations` describes operations whose result no longer matches the latest report.
     """
     if not state.settings.auto_check or state.stopping.is_set():
         return None
     with state.auto_lock:
+        now = utc_now()
+        # Observed even while a check runs: a change that comes and goes must be counted.
+        current = state.live.observe(now)
         with state.check_seq_lock:
             if state.running_checks:
                 return None
@@ -323,9 +326,7 @@ def maybe_start_auto_check(
         if since_last is not None and since_last < state.settings.auto_check_min_gap_sec:
             return None
 
-        now = utc_now()
         latest = state.db.get_latest_snapshot_id()
-        current = state.live.observe(now)
         warming_up = mono - state.started_monotonic < state.auto_check_grace_sec
         if not current.all_fresh and (latest is None or warming_up):
             return None
@@ -338,7 +339,7 @@ def maybe_start_auto_check(
         if _new_path_is_being_shown(state, now):
             return None
 
-        trigger = (latest is None, changed_operations, current.signature)
+        trigger = (latest is None, changed_operations, current.revision)
         if (
             trigger == state.last_auto_trigger
             and since_last is not None
