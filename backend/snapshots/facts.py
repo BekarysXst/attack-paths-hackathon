@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,9 +19,17 @@ from backend.contracts import (
     InventoryConfig,
     ManualFactCreateRequest,
     ManualFactRevokeRequest,
+    PublicKeyIdentityReport,
     utc_now,
 )
-from backend.snapshots.db import Database, StoredAgentReport
+from backend.snapshots.db import (
+    Database,
+    ImmutableRecordError,
+    RecordNotFoundError,
+    StoredAgentReport,
+)
+
+DEFAULT_EXPECTED_ACCOUNTS: tuple[str, ...] = ("root", "ops")
 
 _DEFAULT_SERVICE_PORTS: dict[str, int] = {
     "ssh": 22,
@@ -41,14 +49,58 @@ def _short_hash(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
 
 
-def agent_report_to_facts(report: AgentNodeReport, *, fresh: bool) -> list[Fact]:
-    """Convert one anonymized AgentNodeReport into deterministic model-compatible Fact items."""
+def _is_generic_service_name(name: str) -> bool:
+    low = name.strip().lower()
+    return low in ("", "unknown", "tcp") or low.startswith(("tcp-", "sshd"))
+
+
+def _dedupe_by_id(facts: Sequence[Fact]) -> list[Fact]:
+    """Keep one fact per ID: a key listed twice in a file is still one observation."""
+    unique: dict[str, Fact] = {}
+    for fact in facts:
+        unique.setdefault(fact.id, fact)
+    return list(unique.values())
+
+
+def _merge_identities(
+    identities: Sequence[PublicKeyIdentityReport],
+) -> list[PublicKeyIdentityReport]:
+    """Merge the same key seen as a lab label and in ~/.ssh; the easiest access to it wins."""
+    merged: dict[tuple[str, str], PublicKeyIdentityReport] = {}
+    for ident in sorted(
+        identities, key=lambda p: (p.user, p.key_id, p.origin != "ssh_dir", p.key_comment or "")
+    ):
+        key = (ident.user, ident.key_id)
+        known = merged.get(key)
+        if known is None:
+            merged[key] = ident
+        else:
+            merged[key] = known.model_copy(
+                update={
+                    "requires_admin": known.requires_admin and ident.requires_admin,
+                    "key_comment": known.key_comment or ident.key_comment,
+                }
+            )
+    return list(merged.values())
+
+
+def agent_report_to_facts(
+    report: AgentNodeReport,
+    *,
+    fresh: bool,
+    expected_accounts: Collection[str] | None = None,
+) -> list[Fact]:
+    """Convert one anonymized AgentNodeReport into deterministic model-compatible Fact items.
+
+    `expected_accounts` comes from the inventory node; None means the inventory default.
+    """
     observed_at = ensure_utc(report.reported_at)
     status = FactStatus.ACTIVE if fresh else FactStatus.STALE
     facts: list[Fact] = []
 
     sshd = report.sshd_config
-    sshd_ports = set(sshd.ports) if sshd is not None else set()
+    sshd_ports = set(sshd.ports) if sshd is not None and sshd.running else set()
+    sshd_known = sshd is not None and sshd.config_known
 
     sorted_services = sorted(
         report.listening_services,
@@ -56,21 +108,27 @@ def agent_report_to_facts(report: AgentNodeReport, *, fresh: bool) -> list[Fact]
     )
     for svc in sorted_services:
         zones = sorted(set(svc.zones))
+        service = svc.service
+        if svc.port in sshd_ports and _is_generic_service_name(service):
+            service = "ssh"  # sshd moved to a port the agent has no label for
         attrs: dict[str, Any] = {
             "port": svc.port,
             "protocol": svc.protocol,
-            "service": svc.service,
+            "service": service,
             "bind_address": svc.bind_address,
             "zones": zones,
         }
-        is_ssh = svc.service.lower() == "ssh" or svc.port == 22 or svc.port in sshd_ports
-        if is_ssh and sshd is not None:
-            attrs["password_authentication"] = sshd.password_authentication
-            attrs["permit_root_login"] = sshd.permit_root_login
-            attrs["pubkey_authentication"] = sshd.pubkey_authentication
-            attrs["sshd_running"] = sshd.running
+        if service.lower() == "ssh" or svc.port == 22 or svc.port in sshd_ports:
+            # An explicit None tells the model "sshd settings are unknown", not "disabled".
+            settings = sshd if sshd_known else None
+            attrs["password_authentication"] = (
+                settings.password_authentication if settings else None
+            )
+            attrs["permit_root_login"] = settings.permit_root_login if settings else None
+            attrs["pubkey_authentication"] = settings.pubkey_authentication if settings else None
+            attrs["sshd_running"] = sshd.running if sshd is not None else None
 
-        sig = f"{svc.service}|{svc.bind_address}|{','.join(zones)}"
+        sig = f"{service}|{svc.bind_address}|{','.join(zones)}"
         facts.append(
             Fact(
                 id=f"auto-port-{report.node_id}-{svc.port}-{_short_hash(sig)}",
@@ -78,7 +136,7 @@ def agent_report_to_facts(report: AgentNodeReport, *, fresh: bool) -> list[Fact]
                 node_id=report.node_id,
                 subject=(
                     f"Открытый порт {svc.port}/{svc.protocol} "
-                    f"({svc.service}) на {report.node_id}"
+                    f"({service}) на {report.node_id}"
                 ),
                 attributes=attrs,
                 source=FactSource.AUTO,
@@ -87,7 +145,7 @@ def agent_report_to_facts(report: AgentNodeReport, *, fresh: bool) -> list[Fact]
                 status=status,
                 rationale=(
                     f"Автоматический отчёт агента {report.agent_id}: "
-                    f"служба {svc.service} слушает {svc.bind_address}:{svc.port} "
+                    f"служба {service} слушает {svc.bind_address}:{svc.port} "
                     f"(зоны: {', '.join(zones) or 'нет'})"
                 ),
             )
@@ -95,12 +153,14 @@ def agent_report_to_facts(report: AgentNodeReport, *, fresh: bool) -> list[Fact]
 
     sorted_auth_keys = sorted(
         report.authorized_keys,
-        key=lambda k: (k.target_user, k.key_id, tuple(sorted(k.from_restrictions)), k.source_path),
+        key=lambda k: (k.target_user, k.key_id, tuple(k.from_restrictions), k.source_path),
     )
     for key in sorted_auth_keys:
-        restrictions = sorted(key.from_restrictions)
+        # OpenSSH matches from= patterns with `!` negations, so order and signs stay as written.
+        restrictions = list(key.from_restrictions)
         key_attrs: dict[str, Any] = {
             "target_user": key.target_user,
+            "target_is_admin": key.target_is_admin,
             "key_id": key.key_id,
             "from_restrictions": restrictions,
             "source_path": key.source_path,
@@ -128,14 +188,12 @@ def agent_report_to_facts(report: AgentNodeReport, *, fresh: bool) -> list[Fact]
             )
         )
 
-    sorted_identities = sorted(
-        report.public_key_identities,
-        key=lambda p: (p.user, p.key_id, p.key_comment or ""),
-    )
-    for ident in sorted_identities:
+    for ident in _merge_identities(report.public_key_identities):
         ident_attrs: dict[str, Any] = {
             "user": ident.user,
             "key_id": ident.key_id,
+            "requires_admin": ident.requires_admin,
+            "origin": ident.origin,
         }
         if ident.key_comment is not None:
             ident_attrs["key_comment"] = ident.key_comment
@@ -157,6 +215,33 @@ def agent_report_to_facts(report: AgentNodeReport, *, fresh: bool) -> list[Fact]
                 rationale=(
                     f"Автоматический отчёт агента {report.agent_id}: "
                     "идентификатор публичного ключа из *.pub"
+                ),
+            )
+        )
+
+    expected = DEFAULT_EXPECTED_ACCOUNTS if expected_accounts is None else expected_accounts
+    for account in sorted(report.local_accounts, key=lambda a: a.user):
+        is_expected = account.user in expected
+        facts.append(
+            Fact(
+                id=f"auto-account-{report.node_id}-{_short_hash(account.user)}",
+                fact_type=FactType.LOCAL_ACCOUNT,
+                node_id=report.node_id,
+                subject=f"Учётная запись {account.user} на {report.node_id}",
+                attributes={
+                    "user": account.user,
+                    "is_admin": account.is_admin,
+                    "login_shell": account.login_shell,
+                    "pwd_login": account.pwd_login,
+                    "expected": is_expected,
+                },
+                source=FactSource.AUTO,
+                observed_at=observed_at,
+                fresh=fresh,
+                status=status,
+                rationale=(
+                    f"Автоматический отчёт агента {report.agent_id}: учётная запись "
+                    f"{'из штатного списка узла' if is_expected else 'вне штатного списка узла'}"
                 ),
             )
         )
@@ -223,7 +308,7 @@ def agent_report_to_facts(report: AgentNodeReport, *, fresh: bool) -> list[Fact]
         )
     )
 
-    return facts
+    return _dedupe_by_id(facts)
 
 
 def collect_latest_auto_facts(
@@ -231,15 +316,24 @@ def collect_latest_auto_facts(
     *,
     stale_after_sec: int,
     now: datetime,
+    inventory: InventoryConfig | None = None,
 ) -> list[Fact]:
     """Convert latest stored agent reports into auto facts with freshness evaluation."""
+    node_map = inventory.node_map() if inventory is not None else {}
     ts_now = ensure_utc(now)
     auto_facts: list[Fact] = []
     for node_id in sorted(latest_reports):
         stored = latest_reports[node_id]
         age_seconds = max(0.0, (ts_now - stored.received_at).total_seconds())
         is_fresh = age_seconds <= stale_after_sec
-        auto_facts.extend(agent_report_to_facts(stored.report, fresh=is_fresh))
+        spec = node_map.get(node_id)
+        auto_facts.extend(
+            agent_report_to_facts(
+                stored.report,
+                fresh=is_fresh,
+                expected_accounts=spec.expected_accounts if spec is not None else None,
+            )
+        )
     return auto_facts
 
 
@@ -255,17 +349,24 @@ def evaluate_manual_fact_status(fact: Fact, *, now: datetime) -> Fact:
     return fact.model_copy(update={"fresh": fact.status == FactStatus.ACTIVE})
 
 
+def _ssh_ports_of(ssh_facts: Sequence[Fact]) -> set[int]:
+    """Ports where the node really serves SSH; 22 when the node reports no SSH listener."""
+    ports = {p for f in ssh_facts if isinstance(p := f.attributes.get("port"), int)}
+    return ports or {_DEFAULT_SERVICE_PORTS["ssh"]}
+
+
 def _find_refuted_reachability(
     reach_facts: Sequence[Fact],
     *,
-    port: int | None,
+    port: int | set[int] | None,
     required_network: str | None = None,
 ) -> Fact | None:
     """Return a refuting auto reachability fact only when all matching probes report False."""
+    ports = {port} if isinstance(port, int) else port
     matching = [
         rf
         for rf in reach_facts
-        if (port is None or rf.attributes.get("port") == port)
+        if (ports is None or rf.attributes.get("port") in ports)
         and (required_network is None or rf.attributes.get("network") == required_network)
     ]
     if not matching:
@@ -318,14 +419,14 @@ def _find_conflict_for_manual_fact(
             if mf.target_node_id and mf.target_node_id != mf.node_id:
                 refuted = _find_refuted_reachability(
                     reach_by_pair.get((mf.node_id, mf.target_node_id), ()),
-                    port=22,
+                    port=_ssh_ports_of(ssh_by_node.get(mf.target_node_id, ())),
                 )
                 if refuted is not None:
                     return (
                         refuted,
                         mf.target_node_id,
                         f"Ручной факт password_reuse предполагает доступ "
-                        f"{mf.node_id} -> {mf.target_node_id}:22, "
+                        f"{mf.node_id} -> {mf.target_node_id} по SSH, "
                         "но автоматический отчёт фиксирует reachable=False",
                     )
 
@@ -339,7 +440,11 @@ def _find_conflict_for_manual_fact(
         if target_node and target_node != mf.node_id:
             refuted = _find_refuted_reachability(
                 reach_by_pair.get((mf.node_id, target_node), ()),
-                port=port,
+                port=(
+                    _ssh_ports_of(ssh_by_node.get(target_node, ()))
+                    if target_svc == "ssh"
+                    else port
+                ),
             )
             if refuted is not None:
                 return (
@@ -454,6 +559,16 @@ def detect_fact_conflicts(
     return updated_auto, updated_manual, conflicts
 
 
+def _require_active_manual_fact(db: Database, fact_id: str) -> Fact:
+    """A revoked or replaced fact is history: a second change must not rewrite it."""
+    existing = db.get_manual_fact(fact_id)
+    if existing is None:
+        raise RecordNotFoundError("Ручной факт не найден")
+    if existing.status != FactStatus.ACTIVE:
+        raise ImmutableRecordError("Ручной факт уже отозван или заменён")
+    return existing
+
+
 class ManualFactsService:
     """Service managing declarative baseline, manual, and simulated scenario facts."""
 
@@ -541,6 +656,7 @@ class ManualFactsService:
 
         with db.transaction():
             if req.supersedes_fact_id is not None:
+                _require_active_manual_fact(db, req.supersedes_fact_id)
                 db.update_manual_fact_status(req.supersedes_fact_id, FactStatus.SUPERSEDED)
             created = db.insert_manual_fact(fact)
 
@@ -556,13 +672,15 @@ class ManualFactsService:
     ) -> Fact:
         """Revoke an existing manual fact while preserving audit history in SQLite."""
         ts_now = ensure_utc(now) if now is not None else utc_now()
-        return db.update_manual_fact_status(
-            fact_id,
-            FactStatus.REVOKED,
-            revoked_at=ts_now,
-            revoked_by=req.author,
-            revoke_reason=req.reason,
-        )
+        with db.transaction():
+            _require_active_manual_fact(db, fact_id)
+            return db.update_manual_fact_status(
+                fact_id,
+                FactStatus.REVOKED,
+                revoked_at=ts_now,
+                revoked_by=req.author,
+                revoke_reason=req.reason,
+            )
 
     @staticmethod
     def list_facts(
@@ -588,6 +706,7 @@ class ManualFactsService:
             latest_reports,
             stale_after_sec=inventory.timing.stale_after_sec,
             now=ts_now,
+            inventory=inventory,
         )
         manual_facts = [evaluate_manual_fact_status(mf, now=ts_now) for mf in raw_manual]
 

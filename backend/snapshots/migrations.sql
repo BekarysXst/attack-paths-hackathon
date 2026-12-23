@@ -128,3 +128,39 @@ CREATE TABLE IF NOT EXISTS rounds (
 
 CREATE INDEX IF NOT EXISTS idx_rounds_status_started
     ON rounds (status, started_at DESC);
+
+-- @version: 2
+-- Light derived index over immutable snapshots (lists and lookups must not parse full payloads),
+-- plus the identity of the monotonic clock a round was started on.
+
+CREATE TABLE IF NOT EXISTS snapshot_index (
+    snapshot_id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL,
+    target_node TEXT NOT NULL,
+    inventory_version TEXT NOT NULL,
+    mgmt_isolation_ok INTEGER NOT NULL,
+    facts_count INTEGER NOT NULL,
+    facts_fingerprint TEXT,
+    found_confirmed_count INTEGER,
+    ops_json TEXT,
+    FOREIGN KEY (snapshot_id) REFERENCES snapshots(id)
+);
+
+INSERT OR IGNORE INTO snapshot_index (
+    snapshot_id, mode, target_node, inventory_version, mgmt_isolation_ok, facts_count,
+    facts_fingerprint, found_confirmed_count, ops_json
+)
+SELECT
+    s.id,
+    json_extract(s.payload_json, '$.mode'),
+    json_extract(s.payload_json, '$.target_node'),
+    json_extract(s.payload_json, '$.inventory_version'),
+    COALESCE(json_extract(s.payload_json, '$.mgmt_isolation_ok'), 1),
+    COALESCE(json_array_length(s.payload_json, '$.facts'), 0),
+    NULL,
+    json_extract(r.payload_json, '$.summary.found_confirmed_count'),
+    json_extract(r.payload_json, '$.working_operations')
+FROM snapshots AS s
+LEFT JOIN reports AS r ON r.snapshot_id = s.id;
+
+ALTER TABLE rounds ADD COLUMN clock_id TEXT;

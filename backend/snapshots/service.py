@@ -3,22 +3,26 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from collections.abc import Collection
+from datetime import datetime, timedelta
 
 from backend.contracts import (
     AgentNodeReport,
     AgentReportAckResponse,
     Fact,
     FactStatus,
+    FactType,
     InventoryConfig,
     NodeCoverage,
     NodeCoverageStatus,
+    ProbeTarget,
     Snapshot,
     SnapshotCompleteness,
     WeightsConfig,
     utc_now,
 )
-from backend.snapshots.db import Database
+from backend.snapshots.db import AgentReportHead, Database, StoredAgentReport
+from backend.snapshots.diff import facts_fingerprint
 from backend.snapshots.facts import (
     agent_report_to_facts as _agent_report_to_facts,
 )
@@ -27,6 +31,89 @@ from backend.snapshots.facts import (
     ensure_utc,
     evaluate_manual_fact_status,
 )
+
+
+# Agents share the host clock. A larger gap between "collected" and "received" means the agent
+# clock cannot be trusted, and freshness falls back to server-side reception times.
+_MAX_CLOCK_LEAD = timedelta(seconds=2)
+_MAX_REPORT_LAG = timedelta(seconds=8)
+_UNTRUSTED_CLOCK_MIN_DELAY = timedelta(seconds=5)
+_MAX_PROBE_TARGETS = 64
+
+
+def nodes_with_fresh_reports(
+    heads: Collection[AgentReportHead],
+    *,
+    since: datetime,
+) -> set[str]:
+    """Nodes whose data was certainly collected after `since`.
+
+    `reported_at` is the agent clock at collection, `received_at` is the server clock. With a sane
+    agent clock both must be later than `since`. With a skewed clock a report proves itself when
+    it is the second one received after `since` or arrived at least 5 s later (collection takes
+    less), so an agent with a wrong clock delays a check but cannot block it.
+    """
+    start = ensure_utc(since)
+    fresh: set[str] = set()
+    seen: set[str] = set()
+    for head in sorted(heads, key=lambda h: (h.received_at, h.id)):
+        if head.received_at <= start:
+            continue
+        lag = head.received_at - head.reported_at
+        clock_ok = -_MAX_CLOCK_LEAD <= lag <= _MAX_REPORT_LAG
+        if (
+            (clock_ok and head.reported_at > start)
+            or head.node_id in seen
+            or (not clock_ok and head.received_at - start >= _UNTRUSTED_CLOCK_MIN_DELAY)
+        ):
+            fresh.add(head.node_id)
+        seen.add(head.node_id)
+    return fresh
+
+
+def build_probe_targets(
+    inventory: InventoryConfig,
+    latest_reports: dict[str, StoredAgentReport],
+    node_id: str,
+) -> list[ProbeTarget]:
+    """Listening ports of other nodes in application networks shared with `node_id`."""
+    node_map = inventory.node_map()
+    model_nets = {net.id for net in inventory.networks if net.included_in_model}
+    own_nets = set(node_map[node_id].app_networks) & model_nets
+    targets: dict[tuple[str, int], str] = {}
+    for peer_id, stored in latest_reports.items():
+        if peer_id == node_id or peer_id not in node_map:
+            continue
+        for fact in _agent_report_to_facts(stored.report, fresh=True):
+            if fact.fact_type != FactType.OPEN_PORT:
+                continue
+            if own_nets & set(fact.attributes["zones"]):
+                targets.setdefault(
+                    (peer_id, int(fact.attributes["port"])), str(fact.attributes["service"])
+                )
+    return [
+        ProbeTarget(node_id=peer, port=port, service=service)
+        for (peer, port), service in sorted(targets.items())
+    ][:_MAX_PROBE_TARGETS]
+
+
+def _drop_unknown_places(
+    report: AgentNodeReport, inventory: InventoryConfig
+) -> AgentNodeReport:
+    """Ignore zones, networks and peers outside the inventory: the lab has fixed borders."""
+    node_ids = {n.id for n in inventory.nodes}
+    nets = {net.id for net in inventory.networks if net.included_in_model}
+    return report.model_copy(
+        update={
+            "listening_services": [
+                svc.model_copy(update={"zones": [z for z in svc.zones if z in nets]})
+                for svc in report.listening_services
+            ],
+            "peer_reachability": [
+                p for p in report.peer_reachability if p.target_node in node_ids and p.network in nets
+            ],
+        }
+    )
 
 
 class SnapshotService:
@@ -45,7 +132,7 @@ class SnapshotService:
         node_spec = inventory.node_map().get(report.node_id)
         if node_spec is None:
             raise ValueError(
-                f"Неизвестный узел '{report.node_id}' не зарегистрирован в инвентаре стенда"
+                "Неизвестный узел не зарегистрирован в инвентаре стенда"
             )
         if report.agent_id != node_spec.agent_id:
             raise ValueError(
@@ -58,19 +145,154 @@ class SnapshotService:
             )
 
         received_at = ensure_utc(now) if now is not None else utc_now()
-        stored = db.save_agent_report(report, received_at=received_at)
-        facts = _agent_report_to_facts(report, fresh=True)
+        known_report = _drop_unknown_places(report, inventory)
+        stored = db.save_agent_report(known_report, received_at=received_at)
+        facts = _agent_report_to_facts(known_report, fresh=True)
         return AgentReportAckResponse(
             accepted=True,
             node_id=report.node_id,
             received_at=stored.received_at,
             facts_recorded=len(facts),
+            probe_targets=build_probe_targets(
+                inventory, db.get_latest_agent_reports(), report.node_id
+            ),
         )
 
     @staticmethod
     def agent_report_to_facts(report: AgentNodeReport, *, fresh: bool) -> list[Fact]:
         """Convert an AgentNodeReport into deterministic Fact records compatible with the model."""
         return _agent_report_to_facts(report, fresh=fresh)
+
+    @staticmethod
+    def build_snapshot(
+        db: Database,
+        inventory: InventoryConfig,
+        weights: WeightsConfig,
+        *,
+        goal_id: str = "db_any",
+        started_at: datetime | None = None,
+        now: datetime | None = None,
+        reports_required_since: datetime | None = None,
+    ) -> Snapshot:
+        """Assemble node coverage, auto/manual facts, and conflicts without saving anything.
+
+        With `reports_required_since` a node counts as fresh only if its data was collected after
+        that moment; otherwise it is stale for this snapshot, whatever its age.
+        """
+        goal = inventory.goal_map().get(goal_id)
+        if goal is None:
+            raise ValueError("Неизвестная цель отсутствует в инвентаре стенда")
+
+        ts_now = ensure_utc(now) if now is not None else utc_now()
+        ts_started = ensure_utc(started_at) if started_at is not None else ts_now
+        ts_completed = ts_now if ts_now >= ts_started else ts_started
+
+        stale_after_sec = inventory.timing.stale_after_sec
+
+        with db.connect():
+            latest_reports = db.get_latest_agent_reports()
+            manual_facts_version = db.get_manual_facts_version()
+            raw_manual_facts = db.list_manual_facts()
+            answered = (
+                nodes_with_fresh_reports(
+                    db.list_report_heads_since(reports_required_since),
+                    since=reports_required_since,
+                )
+                if reports_required_since is not None
+                else None
+            )
+
+        node_coverage: list[NodeCoverage] = []
+        missing_reasons: list[str] = []
+        auto_facts: list[Fact] = []
+
+        for node in inventory.nodes:
+            stored = latest_reports.get(node.id)
+            if stored is None:
+                node_coverage.append(
+                    NodeCoverage(
+                        node_id=node.id,
+                        status=NodeCoverageStatus.MISSING,
+                        last_report_at=None,
+                        age_seconds=None,
+                        mgmt_isolation_ok=True,
+                    )
+                )
+                missing_reasons.append(f"Узел {node.id} не прислал ни одного отчёта")
+                continue
+
+            age_seconds = max(0.0, (ts_now - stored.received_at).total_seconds())
+            too_old = age_seconds > stale_after_sec
+            no_answer = answered is not None and node.id not in answered
+            is_stale = too_old or no_answer
+            node_coverage.append(
+                NodeCoverage(
+                    node_id=node.id,
+                    status=NodeCoverageStatus.STALE if is_stale else NodeCoverageStatus.FRESH,
+                    last_report_at=stored.received_at,
+                    age_seconds=round(age_seconds, 3),
+                    mgmt_isolation_ok=stored.mgmt_isolation_ok,
+                )
+            )
+            if too_old:
+                missing_reasons.append(
+                    f"Данные узла {node.id} устарели ({age_seconds:.1f}с > {stale_after_sec}с)"
+                )
+            elif no_answer:
+                missing_reasons.append(
+                    f"Узел {node.id} не прислал новый отчёт за время проверки: "
+                    "его данные собраны до её начала"
+                )
+            auto_facts.extend(
+                _agent_report_to_facts(
+                    stored.report,
+                    fresh=not is_stale,
+                    expected_accounts=node.expected_accounts,
+                )
+            )
+
+        fresh_nodes = [nc for nc in node_coverage if nc.status == NodeCoverageStatus.FRESH]
+        if any(nc.status == NodeCoverageStatus.MISSING for nc in node_coverage):
+            completeness = SnapshotCompleteness.INCOMPLETE
+        elif any(nc.status == NodeCoverageStatus.STALE for nc in node_coverage):
+            completeness = SnapshotCompleteness.STALE
+        else:
+            completeness = SnapshotCompleteness.COMPLETE
+
+        snapshot_manual_facts: list[Fact] = []
+        for mf in raw_manual_facts:
+            evaluated = evaluate_manual_fact_status(mf, now=ts_now)
+            if evaluated.status in (FactStatus.ACTIVE, FactStatus.EXPIRED):
+                snapshot_manual_facts.append(evaluated)
+
+        updated_auto, updated_manual, fact_conflicts = detect_fact_conflicts(
+            auto_facts,
+            snapshot_manual_facts,
+        )
+
+        return Snapshot(
+            id=f"snap-{ts_completed.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}",
+            started_at=ts_started,
+            completed_at=ts_completed,
+            mode=inventory.lab.mode,
+            inventory_version=inventory.inventory_version,
+            rules_version=inventory.rules_version,
+            weights_version=weights.weights_version,
+            manual_facts_version=manual_facts_version,
+            start_node=inventory.lab.start.node_id,
+            start_privilege=inventory.lab.start.privilege,
+            goal_id=goal.id,
+            target_node=goal.target_node,
+            access_level=goal.access_level,
+            expected_nodes_count=len(inventory.nodes),
+            observed_nodes_count=len(fresh_nodes),
+            completeness=completeness,
+            missing_reasons=missing_reasons,
+            mgmt_isolation_ok=all(nc.mgmt_isolation_ok for nc in fresh_nodes),
+            node_coverage=node_coverage,
+            facts=[*updated_auto, *updated_manual],
+            fact_conflicts=fact_conflicts,
+        )
 
     @staticmethod
     def build_and_save_snapshot(
@@ -82,111 +304,14 @@ class SnapshotService:
         started_at: datetime | None = None,
         now: datetime | None = None,
     ) -> Snapshot:
-        """Assemble node coverage, auto/manual facts, and conflicts into an immutable Snapshot."""
-        goal = inventory.goal_map().get(goal_id)
-        if goal is None:
-            raise ValueError(f"Неизвестная цель '{goal_id}' отсутствует в инвентаре стенда")
-
-        ts_now = ensure_utc(now) if now is not None else utc_now()
-        ts_started = ensure_utc(started_at) if started_at is not None else ts_now
-        ts_completed = ts_now if ts_now >= ts_started else ts_started
-
-        expected_nodes_count = len(inventory.nodes)
-        stale_after_sec = inventory.timing.stale_after_sec
-
+        """Assemble and persist an immutable Snapshot without a report."""
         with db.transaction():
-            latest_reports = db.get_latest_agent_reports()
-            manual_facts_version = db.get_manual_facts_version()
-            raw_manual_facts = db.list_manual_facts()
-
-            node_coverage: list[NodeCoverage] = []
-            missing_reasons: list[str] = []
-            auto_facts: list[Fact] = []
-
-            for node in inventory.nodes:
-                stored = latest_reports.get(node.id)
-                if stored is None:
-                    node_coverage.append(
-                        NodeCoverage(
-                            node_id=node.id,
-                            status=NodeCoverageStatus.MISSING,
-                            last_report_at=None,
-                            age_seconds=None,
-                            mgmt_isolation_ok=True,
-                        )
-                    )
-                    missing_reasons.append(f"Узел {node.id} не прислал ни одного отчёта")
-                    continue
-
-                age_seconds = max(0.0, (ts_now - stored.received_at).total_seconds())
-                is_stale = age_seconds > stale_after_sec
-                cov_status = NodeCoverageStatus.STALE if is_stale else NodeCoverageStatus.FRESH
-                node_coverage.append(
-                    NodeCoverage(
-                        node_id=node.id,
-                        status=cov_status,
-                        last_report_at=stored.received_at,
-                        age_seconds=round(age_seconds, 3),
-                        mgmt_isolation_ok=stored.mgmt_isolation_ok,
-                    )
-                )
-                if is_stale:
-                    missing_reasons.append(
-                        f"Данные узла {node.id} устарели ({age_seconds:.1f}с > {stale_after_sec}с)"
-                    )
-                auto_facts.extend(_agent_report_to_facts(stored.report, fresh=not is_stale))
-
-            fresh_nodes = [
-                nc for nc in node_coverage if nc.status == NodeCoverageStatus.FRESH
-            ]
-            observed_nodes_count = len(fresh_nodes)
-
-            has_missing = any(nc.status == NodeCoverageStatus.MISSING for nc in node_coverage)
-            has_stale = any(nc.status == NodeCoverageStatus.STALE for nc in node_coverage)
-            if has_missing:
-                completeness = SnapshotCompleteness.INCOMPLETE
-            elif has_stale:
-                completeness = SnapshotCompleteness.STALE
-            else:
-                completeness = SnapshotCompleteness.COMPLETE
-
-            mgmt_isolation_ok = all(nc.mgmt_isolation_ok for nc in fresh_nodes)
-
-            snapshot_manual_facts: list[Fact] = []
-            for mf in raw_manual_facts:
-                evaluated = evaluate_manual_fact_status(mf, now=ts_now)
-                if evaluated.status in (FactStatus.ACTIVE, FactStatus.EXPIRED):
-                    snapshot_manual_facts.append(evaluated)
-
-            updated_auto, updated_manual, fact_conflicts = detect_fact_conflicts(
-                auto_facts,
-                snapshot_manual_facts,
+            snapshot = SnapshotService.build_snapshot(
+                db, inventory, weights, goal_id=goal_id, started_at=started_at, now=now
+            )
+            return db.save_snapshot(
+                snapshot, facts_fingerprint=facts_fingerprint(snapshot.facts)
             )
 
-            snapshot = Snapshot(
-                id=f"snap-{ts_completed.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}",
-                started_at=ts_started,
-                completed_at=ts_completed,
-                mode=inventory.lab.mode,
-                inventory_version=inventory.inventory_version,
-                rules_version=inventory.rules_version,
-                weights_version=weights.weights_version,
-                manual_facts_version=manual_facts_version,
-                start_node=inventory.lab.start.node_id,
-                start_privilege=inventory.lab.start.privilege,
-                goal_id=goal.id,
-                target_node=goal.target_node,
-                access_level=goal.access_level,
-                expected_nodes_count=expected_nodes_count,
-                observed_nodes_count=observed_nodes_count,
-                completeness=completeness,
-                missing_reasons=missing_reasons,
-                mgmt_isolation_ok=mgmt_isolation_ok,
-                node_coverage=node_coverage,
-                facts=[*updated_auto, *updated_manual],
-                fact_conflicts=fact_conflicts,
-            )
-            return db.save_snapshot(snapshot)
 
-
-__all__ = ["SnapshotService"]
+__all__ = ["SnapshotService", "build_probe_targets", "nodes_with_fresh_reports"]
