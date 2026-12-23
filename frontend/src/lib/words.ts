@@ -109,6 +109,12 @@ export function pathTitle(path: AttackPath, names: NodeNames): string {
   return `Через ${quoted.length > 0 ? `${quoted.join(", ")} и ` : ""}${last}`;
 }
 
+/** То же для середины фразы: строчная только первая буква, имена узлов не трогаем. */
+export function pathTitleInline(path: AttackPath, names: NodeNames): string {
+  const title = pathTitle(path, names);
+  return title.charAt(0).toLowerCase() + title.slice(1);
+}
+
 export function stepsCount(path: AttackPath): string {
   return countOf(path.actions.length, "шаг", "шага", "шагов");
 }
@@ -286,9 +292,24 @@ export function rejectedMeasures(
 }
 
 export function measureTitle(measure: RemediationMeasureSpec): string {
-  return measure.title.replace(/\s*\(запрещённая мера\)\s*/i, "").trim();
+  return shortenIds(measure.title).replace(/\s*\(запрещённая мера\)\s*/i, "").trim();
 }
 
 export function factSummary(fact: Fact): string {
   return shortenIds(fact.subject);
+}
+
+/** Мелкая техническая подпись шага для тех, кто хочет проверить: сеть и порт. */
+export function hopTechnical(hop: Hop): string | null {
+  const { network, port } = hop.action;
+  if (hop.local || (!network && !port)) {
+    return null;
+  }
+  return `${hop.to}${port ? `:${port}` : ""}`;
+}
+
+/** Меры, построенные по факту, иногда описаны словами: это инструкция, а не команда. */
+export function manualInstruction(command: string): string | null {
+  const match = /^#\s*Вручную:\s*/i.exec(command.trim());
+  return match ? command.trim().slice(match[0].length).replace(/^#\s?/gm, "") : null;
 }

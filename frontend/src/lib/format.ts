@@ -55,7 +55,17 @@ export function formatSpan(ms: number): string {
   return `${Math.floor(hours / 24)} дн`;
 }
 
-/** Отпечатки ключей и длинные метки на экране не читают: оставляем начало. */
+/** Отпечатки ключей целиком на экране не читают: оставляем начало. Стрелки приводим к одному виду. */
 export function shortenIds(text: string): string {
-  return text.replace(/SHA256:([A-Za-z0-9+/=]{6})[A-Za-z0-9+/=]+/g, "SHA256:$1…");
+  return text
+    .replace(/SHA256:([A-Za-z0-9+/=]{6})[A-Za-z0-9+/=]+/g, "SHA256:$1…")
+    .replace(/\s*<->\s*/g, " ↔ ")
+    .replace(/\s*->\s*/g, " → ");
+}
+
+/** «1», «1 и 2», «1, 2 и 5». */
+export function joinNumbers(numbers: number[]): string {
+  const head = numbers.slice(0, -1);
+  const last = numbers[numbers.length - 1];
+  return head.length > 0 ? `${head.join(", ")} и ${last}` : String(last ?? "");
 }

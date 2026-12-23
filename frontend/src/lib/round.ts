@@ -1,6 +1,8 @@
 import type { JuryRound, Report } from "../api/types";
 
-export function isRoundActive(round: JuryRound | null): round is JuryRound {
+export type ActiveRound = JuryRound & { status: "running" | "awaiting_render" };
+
+export function isRoundActive(round: JuryRound | null): round is ActiveRound {
   return round !== null && (round.status === "running" || round.status === "awaiting_render");
 }
 

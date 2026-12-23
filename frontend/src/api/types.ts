@@ -148,6 +148,7 @@ export type MeasureEffectKind =
   | "block_service_in_network"
   | "revoke_ssh_key_trust"
   | "disable_ssh_password_auth"
+  | "lock_account"
   | "remove_simulated_vuln"
   | "revoke_stored_credential"
   | "revoke_password_reuse"
@@ -160,6 +161,7 @@ export interface MeasureEffectSpec {
   target_node_id: string | null;
   source_node_id: string | null;
   target_user: string | null;
+  key_id?: string | null;
   service: string | null;
   port: number | null;
   network: string | null;
@@ -578,6 +580,7 @@ export interface PlanPreviewResponse {
   selected_measure_ids: string[];
   forecast: PlanForecast;
   rejected_measures: RejectedMeasureInfo[];
+  residual_paths?: AttackPath[];
   applied_to_lab: false;
 }
 

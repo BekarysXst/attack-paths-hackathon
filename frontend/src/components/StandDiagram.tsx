@@ -1,13 +1,16 @@
 import { Database, KeyRound, MonitorSmartphone, WifiOff } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AttackPath, LabSummaryResponse, NodeCoverage, NodeSpec } from "../api/types";
 import { buildCarries, buildEdges, buildHops, placeNodes } from "../lib/pathGraph";
 import { carriedNoun, pathTitle } from "../lib/words";
 import type { NodeNames } from "../lib/words";
 
-const NODE_W = 146;
-const NODE_H = 70;
 const MARK = 30;
+
+interface Box {
+  w: number;
+  h: number;
+}
 
 interface Point {
   x: number;
@@ -21,32 +24,83 @@ interface StandDiagramProps {
   selected: AttackPath | null;
   coverage: NodeCoverage[];
   minHeight?: number;
+  /** Мелкие карточки и без номеров: для двух схем рядом. */
+  compact?: boolean;
   showService?: boolean;
   activeNodeId?: string | null;
   onSelectNode?: (nodeId: string) => void;
 }
 
 /** Точка на границе карточки узла по направлению к другой точке. */
-function edgePoint(from: Point, toward: Point, gap: number): Point {
+function edgePoint(from: Point, toward: Point, gap: number, box: Box): Point {
   const dx = toward.x - from.x;
   const dy = toward.y - from.y;
   const scale = Math.min(
-    dx === 0 ? Infinity : (NODE_W / 2 + gap) / Math.abs(dx),
-    dy === 0 ? Infinity : (NODE_H / 2 + gap) / Math.abs(dy)
+    dx === 0 ? Infinity : (box.w / 2 + gap) / Math.abs(dx),
+    dy === 0 ? Infinity : (box.h / 2 + gap) / Math.abs(dy)
   );
   return Number.isFinite(scale) ? { x: from.x + dx * scale, y: from.y + dy * scale } : from;
 }
 
-const lerp = (a: Point, b: Point, t: number): Point => ({
-  x: a.x + (b.x - a.x) * t,
-  y: a.y + (b.y - a.y) * t,
-});
-
-function hits(p: Point, centers: Point[], halfW: number, halfH: number): boolean {
+function hits(p: Point, centers: Point[], margin: number, box: Box): boolean {
   return centers.some(
-    (c) => Math.abs(c.x - p.x) < NODE_W / 2 + halfW && Math.abs(c.y - p.y) < NODE_H / 2 + halfH
+    (c) => Math.abs(c.x - p.x) < box.w / 2 + margin && Math.abs(c.y - p.y) < box.h / 2 + margin
   );
 }
+
+interface Curve {
+  d: string;
+  length: number;
+  pointAt: (t: number) => Point;
+}
+
+/** Дуга между карточками; bow — прогиб в точках экрана, 0 — прямая. */
+function curve(
+  from: Point,
+  to: Point,
+  bow: number,
+  startGap: number,
+  endGap: number,
+  box: Box
+): Curve {
+  const length = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+  const c = {
+    x: (from.x + to.x) / 2 - ((to.y - from.y) / length) * bow * 2,
+    y: (from.y + to.y) / 2 + ((to.x - from.x) / length) * bow * 2,
+  };
+  const a = edgePoint(from, bow === 0 ? to : c, startGap, box);
+  const b = edgePoint(to, bow === 0 ? from : c, endGap, box);
+  return {
+    length: Math.hypot(b.x - a.x, b.y - a.y),
+    d: `M${a.x} ${a.y} Q${c.x} ${c.y} ${b.x} ${b.y}`,
+    pointAt: (t) => ({
+      x: (1 - t) ** 2 * a.x + 2 * (1 - t) * t * c.x + t ** 2 * b.x,
+      y: (1 - t) ** 2 * a.y + 2 * (1 - t) * t * c.y + t ** 2 * b.y,
+    }),
+  };
+}
+
+/** Прямая, а если на пути стоит чужой узел — наименьший обходящий его прогиб. */
+function route(
+  from: Point,
+  to: Point,
+  others: Point[],
+  bows: number[],
+  endGap: number,
+  maxY: number,
+  box: Box
+): Curve {
+  const options = bows.map((bow) => curve(from, to, bow, 2, endGap, box));
+  const clear = options.find((option) =>
+    Array.from({ length: 19 }, (_, i) => option.pointAt((i + 1) / 20)).every(
+      (p) => !hits(p, others, 9, box) && p.y < maxY
+    )
+  );
+  return clear ?? options[0];
+}
+
+const STEP_BOWS = [0, 14, -14, 28, -28, 44, -44];
+const CARRY_BOWS = [22, -22, 38, -38, 56, -56];
 
 export function StandDiagram({
   lab,
@@ -55,15 +109,17 @@ export function StandDiagram({
   selected,
   coverage,
   minHeight = 300,
+  compact = false,
   showService = false,
   activeNodeId = null,
   onSelectNode,
 }: StandDiagramProps) {
-  const box = useRef<HTMLDivElement>(null);
+  const uid = `arrow${useId().replace(/:/g, "")}`;
+  const frame = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
 
   useLayoutEffect(() => {
-    const element = box.current;
+    const element = frame.current;
     if (!element) {
       return undefined;
     }
@@ -90,9 +146,10 @@ export function StandDiagram({
   const w = size?.w ?? 0;
   const h = size?.h ?? 0;
   const serviceBand = showService ? 54 : 0;
-  const side = NODE_W / 2 + 18;
-  const top = 42 + NODE_H / 2;
-  const bottom = h - 16 - NODE_H / 2 - serviceBand;
+  const box: Box = compact ? { w: 112, h: 64 } : { w: w < 800 ? 134 : 146, h: 70 };
+  const side = box.w / 2 + (w < 800 ? 14 : 18);
+  const top = 42 + box.h / 2;
+  const bottom = h - 16 - box.h / 2 - serviceBand;
   const at = (id: string): Point => {
     const cell = cells.get(id) ?? { column: 0, row: 0.5 };
     return {
@@ -108,25 +165,38 @@ export function StandDiagram({
   const onPath = new Set(hops.flatMap((hop) => [hop.from, hop.to, hop.carriedFrom ?? hop.from]));
   const selectedKeys = new Set(hops.map((hop) => `${hop.from}>${hop.to}`));
 
-  const marks: { key: string; number: number; p: Point }[] = [];
+  const routeOf = (from: string, to: string, bows: number[], endGap: number): Curve =>
+    route(
+      at(from),
+      at(to),
+      lab.nodes.filter((n) => n.id !== from && n.id !== to).map((n) => at(n.id)),
+      bows,
+      endGap,
+      bottom + box.h / 2 - 2,
+      box
+    );
+  const hopRoutes = new Map(
+    hops.filter((hop) => !hop.local).map((hop) => [hop.number, routeOf(hop.from, hop.to, STEP_BOWS, 7)])
+  );
+  const carryRoutes = carries.map((carry) => ({
+    carry,
+    curve: routeOf(carry.from, carry.to, CARRY_BOWS, 6),
+  }));
+
+  const marks: { number: number; p: Point }[] = [];
   for (const hop of hops) {
-    const a = at(hop.from);
-    const b = at(hop.to);
-    if (hop.local) {
-      marks.push({ key: `m${hop.number}`, number: hop.number, p: { x: a.x + NODE_W / 2, y: a.y - NODE_H / 2 } });
-      continue;
-    }
-    const start = edgePoint(a, b, 0);
-    const end = edgePoint(b, a, 0);
-    const spot =
-      [0.5, 0.4, 0.6, 0.3, 0.7]
-        .map((t) => lerp(start, end, t))
-        .find(
-          (p) =>
-            !hits(p, centers, MARK / 2, MARK / 2) &&
-            marks.every((m) => Math.hypot(m.p.x - p.x, m.p.y - p.y) > MARK + 4)
-        ) ?? lerp(start, end, 0.5);
-    marks.push({ key: `m${hop.number}`, number: hop.number, p: spot });
+    const line = hopRoutes.get(hop.number);
+    const at0 = at(hop.from);
+    const candidates = line
+      ? // На коротком отрезке номер сдвигаем к началу, чтобы не закрыть стрелку.
+        (line.length < 100 ? [0.32, 0.4] : [0.5, 0.4, 0.6, 0.3, 0.7]).map(line.pointAt)
+      : [{ x: at0.x + box.w / 2, y: at0.y - box.h / 2 }];
+    const free = candidates.find(
+      (p) =>
+        !hits(p, centers, MARK / 2 - 4, box) &&
+        marks.every((m) => Math.hypot(m.p.x - p.x, m.p.y - p.y) > MARK + 4)
+    );
+    marks.push({ number: hop.number, p: free ?? candidates[0] });
   }
 
   const zones = lab.networks
@@ -134,7 +204,7 @@ export function StandDiagram({
     .map((net) => {
       const xs = lab.nodes.filter((n) => n.app_networks.includes(net.id)).map((n) => at(n.id).x);
       return xs.length > 0
-        ? { net, left: Math.min(...xs) - NODE_W / 2 - 12, right: Math.max(...xs) + NODE_W / 2 + 12 }
+        ? { net, left: Math.min(...xs) - box.w / 2 - 12, right: Math.max(...xs) + box.w / 2 + 12 }
         : null;
     })
     .filter((z): z is NonNullable<typeof z> => z !== null);
@@ -146,7 +216,7 @@ export function StandDiagram({
     : "Схема стенда: узлы и сети";
 
   return (
-    <div className="diagram" ref={box} style={{ minHeight: minHeight + serviceBand }}>
+    <div className="diagram" ref={frame} style={{ minHeight: minHeight + serviceBand }}>
       {size && w > 0 && (
         <>
           <svg width={w} height={h} role="img" aria-label={label}>
@@ -154,12 +224,12 @@ export function StandDiagram({
               {(["main", "faint", "carry"] as const).map((kind) => (
                 <marker
                   key={kind}
-                  id={`arrow-${kind}`}
+                  id={`${uid}-${kind}`}
                   viewBox="0 0 10 10"
                   refX="8"
                   refY="5"
-                  markerWidth={kind === "main" ? 4.5 : 6}
-                  markerHeight={kind === "main" ? 4.5 : 6}
+                  markerWidth={kind === "main" ? 3.8 : 5.5}
+                  markerHeight={kind === "main" ? 3.8 : 5.5}
                   orient="auto-start-reverse"
                 >
                   <path d="M0 0 L10 5 L0 10 z" className={`arrow-${kind}`} />
@@ -194,7 +264,7 @@ export function StandDiagram({
                     <line
                       key={n.id}
                       x1={p.x + 40}
-                      y1={p.y + NODE_H / 2}
+                      y1={p.y + box.h / 2}
                       x2={p.x + 40}
                       y2={h - serviceBand + 8}
                       className="edge-service"
@@ -209,32 +279,27 @@ export function StandDiagram({
             )}
             {edges
               .filter((edge) => !selectedKeys.has(edge.key))
-              .map((edge) => {
-                const a = edgePoint(at(edge.from), at(edge.to), 2);
-                const b = edgePoint(at(edge.to), at(edge.from), 5);
-                return (
-                  <line key={edge.key} x1={a.x} y1={a.y} x2={b.x} y2={b.y} className="edge-faint" markerEnd="url(#arrow-faint)" />
-                );
-              })}
-            {hops
-              .filter((hop) => !hop.local)
-              .map((hop) => {
-                const a = edgePoint(at(hop.from), at(hop.to), 2);
-                const b = edgePoint(at(hop.to), at(hop.from), 7);
-                return (
-                  <line key={hop.number} x1={a.x} y1={a.y} x2={b.x} y2={b.y} className="edge-main" markerEnd="url(#arrow-main)" />
-                );
-              })}
-            {carries.map((carry) => {
-              const c = carryCurve(at(carry.from), at(carry.to));
-              return <path key={carry.key} d={c.d} className="edge-carry" markerEnd="url(#arrow-carry)" />;
-            })}
+              .map((edge) => (
+                <path
+                  key={edge.key}
+                  d={routeOf(edge.from, edge.to, STEP_BOWS, 5).d}
+                  className="edge-faint"
+                  markerEnd={`url(#${uid}-faint)`}
+                />
+              ))}
+            {[...hopRoutes].map(([number, line]) => (
+              <path key={number} d={line.d} className="edge-main" markerEnd={`url(#${uid}-main)`} />
+            ))}
+            {carryRoutes.map(({ carry, curve: line }) => (
+              <path key={carry.key} d={line.d} className="edge-carry" markerEnd={`url(#${uid}-carry)`} />
+            ))}
           </svg>
           {lab.nodes.map((node) => (
             <NodeCard
               key={node.id}
               node={node}
               point={at(node.id)}
+              box={box}
               silent={coverage.some((c) => c.node_id === node.id && c.status !== "fresh")}
               onPath={onPath.has(node.id)}
               active={activeNodeId === node.id}
@@ -243,7 +308,7 @@ export function StandDiagram({
           ))}
           {marks.map((mark) => (
             <span
-              key={mark.key}
+              key={mark.number}
               className="step-mark step-mark-float"
               style={{ left: mark.p.x, top: mark.p.y }}
               aria-hidden="true"
@@ -251,10 +316,15 @@ export function StandDiagram({
               {mark.number}
             </span>
           ))}
-          {carries.map((carry) => {
-            const { mid } = carryCurve(at(carry.from), at(carry.to));
+          {carryRoutes.map(({ carry, curve: line }) => {
+            const spot = labelSpot(line, centers, marks.map((m) => m.p), bottom + box.h / 2, box);
             return (
-              <span key={carry.key} className="carry-label" style={{ left: mid.x, top: mid.y }} aria-hidden="true">
+              <span
+                key={carry.key}
+                className="carry-label"
+                style={{ left: spot.x, top: spot.y }}
+                aria-hidden="true"
+              >
                 <KeyRound size={15} />
                 {carriedNoun(carry.kind)}
                 <b>для шага {carry.hopNumber}</b>
@@ -267,31 +337,36 @@ export function StandDiagram({
   );
 }
 
-/** Перенос доступа рисуем дугой, чтобы не слился с обычным шагом между теми же узлами. */
-function carryCurve(from: Point, to: Point): { d: string; mid: Point } {
-  const a = edgePoint(from, to, 3);
-  const b = edgePoint(to, from, 6);
-  const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-  const bow = 36;
-  const nx = (-(b.y - a.y) / length) * bow;
-  const ny = ((b.x - a.x) / length) * bow;
-  const c = { x: (a.x + b.x) / 2 + nx, y: (a.y + b.y) / 2 + ny };
-  return {
-    d: `M${a.x} ${a.y} Q${c.x} ${c.y} ${b.x} ${b.y}`,
-    mid: { x: (a.x + 2 * c.x + b.x) / 4, y: (a.y + 2 * c.y + b.y) / 4 },
-  };
+/** Подпись переноса ставим на дугу там, где она не закрывает узлы и номера шагов. */
+function labelSpot(line: Curve, nodes: Point[], marks: Point[], maxY: number, box: Box): Point {
+  const halfW = 78;
+  const halfH = 14;
+  const cost = (p: Point): number =>
+    nodes.filter(
+      (n) => Math.abs(n.x - p.x) < box.w / 2 + halfW && Math.abs(n.y - p.y) < box.h / 2 + halfH
+    ).length *
+      2 +
+    (p.y + halfH > maxY ? 3 : 0) +
+    marks.filter((m) => Math.abs(m.x - p.x) < MARK / 2 + halfW && Math.abs(m.y - p.y) < MARK / 2 + halfH)
+      .length;
+  const spots = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74].flatMap((t) => {
+    const p = line.pointAt(t);
+    return [p, { x: p.x, y: p.y + 24 }, { x: p.x, y: p.y - 24 }];
+  });
+  return spots.reduce((best, p) => (cost(p) < cost(best) ? p : best), spots[0]);
 }
 
 interface NodeCardProps {
   node: NodeSpec;
   point: Point;
+  box: Box;
   silent: boolean;
   onPath: boolean;
   active: boolean;
   onSelect?: (nodeId: string) => void;
 }
 
-function NodeCard({ node, point, silent, onPath, active, onSelect }: NodeCardProps) {
+function NodeCard({ node, point, box, silent, onPath, active, onSelect }: NodeCardProps) {
   const className = [
     "node",
     onPath ? "node-on" : "",
@@ -300,10 +375,10 @@ function NodeCard({ node, point, silent, onPath, active, onSelect }: NodeCardPro
     active ? "node-active" : "",
   ].join(" ");
   const style = {
-    left: point.x - NODE_W / 2,
-    top: point.y - NODE_H / 2,
-    width: NODE_W,
-    height: NODE_H,
+    left: point.x - box.w / 2,
+    top: point.y - box.h / 2,
+    width: box.w,
+    height: box.h,
   };
   const body = (
     <>

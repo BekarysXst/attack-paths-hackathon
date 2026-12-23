@@ -2,8 +2,8 @@
  * Учебный сервер-заглушка для вёрстки: отдаёт /api/v1 по контракту v1.1 без стенда.
  * В сборку не входит.  node dev/mock-server.mjs [порт] [сценарий]
  *
- * Сценарии: base, carry, many, fixed, changed, conditional, incomplete, ops_failed,
- * baseline_failed, data_incomplete, empty. Переключение на ходу:
+ * Сценарии: base, carry, bypass, fixed, changed, conditional, incomplete, ops_failed,
+ * baseline_failed, empty. Переключение на ходу:
  *   POST /__mock/scenario/<имя>   POST /__mock/code/<код|off>   POST /__mock/down/<мс>
  *   POST /__mock/round/<new_path|no_path>
  */
@@ -18,7 +18,6 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 
 const PORT = Number(process.argv[2] ?? 8124);
 const baseLab = load("lab.json");
-const baseReport = load("report.json");
 const DEV_KEY = "SHA256:UFB2FbWwZylA3F7gA3hkuZj6NK9yxFNtM1QDtEQgbUs";
 
 let scenario = process.argv[3] ?? "base";
@@ -27,129 +26,50 @@ let downUntil = 0;
 let roundMode = "new_path";
 let round = null;
 let seq = 0;
-let manualFacts = baseReport.snapshot.facts.filter((f) => f.source === "manual");
 const reports = new Map();
 const order = [];
 const checks = new Map();
 
 const iso = (ms = Date.now()) => new Date(ms).toISOString();
 
-function action(id, from, to, extra = {}) {
-  const known = baseReport.confirmed_paths.flatMap((p) => p.actions).find((a) => a.action_id === id);
-  return {
-    action_id: id,
-    title: known?.title ?? id,
-    weight: known?.weight ?? 1,
-    rationale: known?.rationale ?? "",
-    step_key: `${id}:${from}->${to}`,
-    from_node: from,
-    to_node: to,
-    network: to === "db" ? "core" : "user",
-    port: 22,
-    carried_kind: null,
-    carried_id: null,
-    carried_from_node: null,
-    ...extra,
-  };
-}
+/** Отчёты посчитаны настоящей моделью на фактах стенда; заглушка только подменяет время и ID. */
+const FIXTURE = {
+  base: "base",
+  changed: "base",
+  incomplete: "base",
+  data_incomplete: "base",
+  baseline_failed: "fixed",
+  carry: "carry",
+  bypass: "bypass",
+  fixed: "fixed",
+  ops_failed: "fixed",
+  conditional: "fixed",
+  round_no_path: "fixed",
+  round_new_path: "jury",
+};
+const fixtures = Object.fromEntries(
+  ["base", "carry", "bypass", "fixed", "jury", "admin"].map((name) => [name, load(`${name}.json`)])
+);
+const previews = load("previews.json");
+const fixtureOf = new Map();
 
-function path(id, actions, extra = {}) {
-  const template = baseReport.confirmed_paths[0];
-  const nodes = [...new Set(actions.flatMap((a) => [a.from_node, a.to_node]))];
-  return {
-    ...clone(template),
-    id,
-    nodes_involved: nodes,
-    actions,
-    complexity_score: actions.reduce((sum, a) => sum + a.weight, 0),
-    required_conditions: actions.map((a, i) => ({
-      id: `and-${id}-${i}`,
-      kind: "and_group",
-      label: `И: ${a.title.toLowerCase()} ${a.from_node} → ${a.to_node}`,
-      fact_ids: [],
-      source: "auto",
-      is_simulation: false,
-      satisfied: true,
-      missing_reason: null,
-      children: clone(template.required_conditions[0].children),
-    })),
-    explanation: `Путь (${nodes.join(" → ")})`,
-    ...extra,
-  };
-}
-
-/** Ключ взят на dev, применён с app: перечень узлов по порядку дал бы ложное ребро dev → db. */
-const carryPath = () =>
-  path(
-    "P-CARRY00001",
-    [
-      action("ssh_with_trusted_key", "ws", "app", { carried_kind: "ssh_key" }),
-      action("ssh_with_trusted_key", "ws", "dev", { carried_kind: "ssh_key" }),
-      action("ssh_admin_with_trusted_key", "app", "db", {
-        carried_kind: "ssh_key",
-        carried_id: DEV_KEY,
-        carried_from_node: "dev",
-      }),
-    ],
-    { nodes_involved: ["ws", "app", "dev", "db"], uses_manual_fact: false }
-  );
-
-const longPath = () =>
-  path(
-    "P-LONG000001",
-    [
-      action("exploit_simulated_vuln", "ws", "web"),
-      action("ssh_with_trusted_key", "web", "dev", { carried_kind: "ssh_key", carried_from_node: "web" }),
-      action("ssh_with_password_reuse", "dev", "bak", { carried_kind: "password", carried_from_node: "dev" }),
-      action("ssh_with_trusted_key", "bak", "app", { carried_kind: "ssh_key", carried_from_node: "dev" }),
-      action("service_access_with_stored_cred", "app", "db", { carried_kind: "stored_credential", carried_from_node: "app" }),
-    ],
-    { uses_simulation: true }
-  );
-
-const upgraded = (() => {
-  const paths = clone(baseReport.confirmed_paths);
-  for (const p of paths) {
-    for (const a of p.actions) {
-      a.network = a.to_node === "db" ? "core" : "user";
-      a.port = a.action_id === "service_access_with_stored_cred" ? 5432 : 22;
-      a.carried_kind = a.action_id.includes("key") ? "ssh_key" : a.action_id.includes("cred") ? "stored_credential" : null;
-      a.carried_from_node = a.carried_kind ? a.from_node : null;
-      a.carried_id = null;
-    }
-  }
-  return paths;
-})();
-
-const measures = clone(baseReport.catalog_measures).map((m) => ({
-  ...m,
-  origin: "catalog",
-  needs_owner_approval: false,
-  addresses_fact_ids: [],
-}));
+/** Пример меры, построенной по факту снимка: ещё не согласована владельцем. */
 const derived = {
-  ...clone(measures[1]),
-  id: "D-revoke-dev-key-db",
-  title: "Отозвать ключ узла dev у администратора базы",
-  description: "Удаляет из authorized_keys администратора на db ключ, который лежит на dev.",
+  ...clone(fixtures.base.catalog_measures[1]),
+  id: "N-KEY-BAK-1A2B",
+  title: "Отозвать ключ узла dev на узле bak",
+  description: "Удаляет из authorized_keys пользователя ops на bak ключ, который лежит на dev.",
+  target_node: "bak",
+  owner: "Администратор резервного копирования",
   origin: "derived",
   needs_owner_approval: true,
-  command_template: "docker exec lab-db sed -i '/UFB2FbWwZylA3F7g/d' /root/.ssh/authorized_keys",
-  verification_step: "В новом снимке нет доверия к этому ключу на db, резервная копия проверяется успешно.",
-  rollback_command: "docker exec lab-db cp /root/.ssh/authorized_keys.bak /root/.ssh/authorized_keys",
+  affected_services: ["authorized_keys (ops) на bak"],
+  command_template: "# Вручную: удалите строку с ключом SHA256:UFB2FbWwZylA из /home/ops/.ssh/authorized_keys на узле bak",
+  verification_step: "В новом снимке нет доверия к этому ключу на bak, backup_verify проходит успешно.",
+  rollback_command: "# Вручную: верните удалённую строку в authorized_keys",
 };
 
-/** Какие пути закрывает мера в заглушке. Настоящий прогноз считает сервер. */
-const CLOSES = {
-  "M-01": ["P-8F5B8ACF30", "P-9DE2DBA71D", "P-CARRY00001", "P-LONG000001"],
-  "M-02": ["P-DBF6124BA0"],
-  "M-03": ["P-DBF6124BA0", "P-LONG000001"],
-  "M-04": ["P-8F5B8ACF30", "P-CARRY00001"],
-  "M-05": ["P-9DE2DBA71D", "P-LONG000001"],
-  "M-06": ["P-9DE2DBA71D"],
-  "M-07": ["P-DBF6124BA0"],
-  "D-revoke-dev-key-db": ["P-CARRY00001"],
-};
+let manualFacts = clone(fixtures.base.snapshot.facts.filter((f) => f.source === "manual"));
 
 const ATTENTION = [
   {
@@ -180,85 +100,45 @@ const ATTENTION = [
   },
 ];
 
-function pathsFor(name) {
-  const all = clone(upgraded);
-  switch (name) {
-    case "carry":
-      return [carryPath(), all[0], all[2]];
-    case "many":
-      return [...all, carryPath(), longPath(), ...[1, 2, 3].map((n) => ({ ...clone(all[1]), id: `P-MANY00000${n}` }))];
-    case "fixed":
-    case "ops_failed":
-    case "round_no_path":
-    case "conditional":
-      return [];
-    case "round_new_path":
-      return [carryPath()];
-    default:
-      return all;
-  }
-}
-
 function publish(name = scenario, goalId = "db_any", when = Date.now()) {
   seq += 1;
-  const report = clone(baseReport);
+  const fixture = goalId === "db_admin" ? "admin" : (FIXTURE[name] ?? "base");
+  const report = clone(fixtures[fixture]);
   const id = `snap-${iso(when).replace(/\D/g, "").slice(0, 14)}-${String(seq).padStart(8, "0")}`;
-  const paths = pathsFor(name).map((p, i) => ({ ...p, display_index: i + 1 }));
-  const n = paths.length;
+  fixtureOf.set(id, fixture);
   report.snapshot_id = id;
-  Object.assign(report.snapshot, {
-    id,
-    goal_id: goalId,
-    access_level: goalId === "db_admin" ? "admin" : "any",
-    started_at: iso(when - 1500),
-    completed_at: iso(when),
-  });
-  report.snapshot.facts = [
-    ...report.snapshot.facts.filter((f) => f.source === "auto"),
-    ...manualFacts.filter((f) => f.status === "active"),
-  ];
+  Object.assign(report.snapshot, { id, started_at: iso(when - 1500), completed_at: iso(when) });
+  for (const c of report.snapshot.node_coverage) {
+    c.last_report_at = iso(when - 2000);
+  }
+  for (const f of report.snapshot.facts) {
+    if (f.source === "auto") f.observed_at = iso(when - 2000);
+  }
   for (const op of report.working_operations) {
     op.checked_at = iso(when);
   }
-  report.confirmed_paths = paths;
   report.attention_items = [];
-  report.catalog_measures = [...measures, ...(name === "carry" ? [derived] : [])];
+  report.catalog_measures.push(derived);
   const plan = report.recommended_plan;
-  const chosen =
-    n === 0 ? [] : name === "carry" || name === "round_new_path" ? ["D-revoke-dev-key-db", ...(name === "carry" ? ["M-01", "M-02"] : [])] : ["M-01", "M-02"];
-  plan.selected_measure_ids = chosen;
-  plan.measures = chosen.map((m) => clone([...measures, derived].find((x) => x.id === m)));
-  plan.total_measures_count = chosen.length;
   plan.source_snapshot_id = id;
-  plan.checked_subsets_count = 31;
-  plan.proof_table_truncated = name === "many";
-  plan.forecast = forecast(paths, chosen);
-  const words = ["", "1 путь", "2 пути", "3 пути"];
-  Object.assign(report.summary, {
-    found_confirmed_count: n,
-    shown_confirmed_count: n,
-    headline: `До базы ${n === 1 ? "ведёт" : "ведут"} ${words[n] ?? `${n} путей`}`,
-    subheadline: `${chosen.length} ${chosen.length === 1 ? "правка закроет" : "правки закроют"} все пути по расчёту`,
-    last_complete_snapshot_id: id,
-    last_complete_at: iso(when),
-  });
   const s = report.summary;
-  if (n === 0) {
-    plan.optimality_status = "minimal_proven";
-    Object.assign(s, {
-      headline: "Путей до базы не найдено",
-      subheadline: "Обязательные рабочие сервисы доступны и подтверждены",
-      verdict: "no_paths_verified",
-      green_allowed: true,
-      green_blocked_reasons: [],
-    });
+  Object.assign(s, { last_complete_snapshot_id: id, last_complete_at: iso(when) });
+  if (fixture === "jury") {
+    plan.selected_measure_ids = [derived.id];
+    plan.measures = [derived];
+    plan.conflict_explanation = "Мера N-KEY-BAK-1A2B построена по факту снимка и ждёт согласия владельца.";
   }
-  if (name === "round_no_path" || name === "round_new_path") {
+  if (name === "round_no_path") {
     report.attention_items = clone(ATTENTION);
   }
   if (name === "conditional") {
     report.conditional_paths = [
-      { ...clone(upgraded[2]), status: "conditional", display_index: 1, missing_confirmations: ["Не подтверждено, что пароль на dev и bak совпадает"] },
+      {
+        ...clone(fixtures.base.confirmed_paths[2]),
+        status: "conditional",
+        display_index: 1,
+        missing_confirmations: ["Не подтверждено, что пароль на dev и bak совпадает"],
+      },
     ];
     Object.assign(s, {
       found_conditional_count: 1,
@@ -270,29 +150,35 @@ function publish(name = scenario, goalId = "db_any", when = Date.now()) {
     });
   }
   if (name === "ops_failed" || name === "baseline_failed") {
-    const status = name === "ops_failed" ? "failed" : "baseline_failed";
+    const baseline = name === "baseline_failed";
     Object.assign(report.working_operations[0], {
-      status,
+      status: baseline ? "baseline_failed" : "failed",
       details: "",
       error: "Нет ответа на контрольный запрос",
       recovery_hint: baseLab.working_operations[0].recovery_hint,
     });
     Object.assign(s, {
       green_allowed: false,
-      verdict: name === "ops_failed" ? "plan_rejected_ops_failed" : "baseline_ops_failed",
-      headline:
-        name === "ops_failed"
-          ? "План не принят: нарушена обязательная рабочая операция"
-          : "Рабочий сервис не проходил проверку ещё до правок",
+      verdict: baseline ? "baseline_ops_failed" : "plan_rejected_ops_failed",
+      headline: baseline
+        ? "Рабочий сервис не проходил проверку ещё до правок"
+        : "План не принят: нарушена обязательная рабочая операция",
       subheadline: "Не пройдены операции: web_health. Восстановите рабочий сервис и повторите проверку.",
     });
   }
   if (name === "incomplete" || name === "data_incomplete") {
-    Object.assign(report.snapshot, { completeness: "incomplete", observed_nodes_count: 5, missing_reasons: ["Узел app не прислал свежий отчёт"] });
-    Object.assign(report.snapshot.node_coverage.find((c) => c.node_id === "app"), { status: "stale", age_seconds: 74 });
+    Object.assign(report.snapshot, {
+      completeness: "incomplete",
+      observed_nodes_count: 5,
+      missing_reasons: ["Узел app не прислал свежий отчёт"],
+    });
+    Object.assign(report.snapshot.node_coverage.find((c) => c.node_id === "app"), {
+      status: "stale",
+      age_seconds: 74,
+    });
     plan.optimality_status = "data_incomplete";
     plan.optimality_label = "План предварительный: данные неполные";
-    plan.checked_subsets_count = 9;
+    plan.proof_table_truncated = true;
     Object.assign(s, {
       headline: "Проверка неполная: охват 5 из 6 узлов",
       subheadline: "Узел app не прислал свежий отчёт",
@@ -305,25 +191,34 @@ function publish(name = scenario, goalId = "db_any", when = Date.now()) {
   return report;
 }
 
-function forecast(paths, ids) {
-  const all = paths.map((p) => p.id);
-  const closed = all.filter((id) => ids.some((m) => (CLOSES[m] ?? ["P-MANY000001"]).includes(id) || (m === "M-01" && id.startsWith("P-MANY"))));
-  const broken = [...new Set(ids.flatMap((m) => [...measures, derived].find((x) => x.id === m)?.breaks_operations ?? []))];
-  const blind = ids.includes("M-10-BAD-OBS");
-  const eliminated = ids.includes("M-08-BAD-DB") ? all : closed;
+/** Готовый ответ настоящего расчёта; для остальных наборов — явная ошибка, а не выдумка. */
+function preview(snapshotId, ids) {
+  const report = reports.get(snapshotId);
+  const key = `${fixtureOf.get(snapshotId)}:${[...ids].sort().join(",")}`;
+  const known = previews[key];
+  if (known) {
+    return { ...known, source_snapshot_id: snapshotId, stale: false, stale_reason: null };
+  }
+  const all = report.confirmed_paths.map((p) => p.id);
+  const cleared = ids.includes(derived.id);
   return {
-    baseline_confirmed_count: all.length,
-    baseline_conditional_count: 0,
-    predicted_confirmed_count: all.length - eliminated.length,
-    predicted_conditional_count: 0,
-    eliminated_path_ids: eliminated,
-    remaining_path_ids: all.filter((id) => !eliminated.includes(id)),
-    newly_introduced_path_ids: [],
-    affected_operations: [],
-    breaks_operations: broken,
-    breaks_observability: blind,
-    all_paths_eliminated: all.length > 0 && eliminated.length === all.length,
-    ops_safe: broken.length === 0,
+    source_snapshot_id: snapshotId,
+    stale: false,
+    stale_reason: null,
+    selected_measure_ids: ids,
+    rejected_measures: [],
+    residual_paths: cleared ? [] : report.confirmed_paths.slice(0, 5),
+    applied_to_lab: false,
+    forecast: {
+      ...clone(report.recommended_plan.forecast),
+      baseline_confirmed_count: all.length,
+      predicted_confirmed_count: cleared ? 0 : all.length,
+      eliminated_path_ids: cleared ? all : [],
+      remaining_path_ids: cleared ? [] : all,
+      newly_introduced_path_ids: [],
+      breaks_operations: [],
+      all_paths_eliminated: cleared,
+    },
   };
 }
 
@@ -355,8 +250,8 @@ function lab() {
 }
 
 const ROUND_CHANGES = [
-  { kind: "added", node_id: "db", fact_type: "ssh_key_trust", fact_id: "auto-ssh-trust-db-new", subject: `Доверие к SSH-ключу ${DEV_KEY} для root@db`, source: "auto" },
-  { kind: "added", node_id: "app", fact_type: "network_reachability", fact_id: "auto-reach-1", subject: "Сетевая доступность app -> db:22 (core): доступно", source: "auto" },
+  { kind: "added", node_id: "bak", fact_type: "ssh_key_trust", fact_id: "auto-ssh-trust-bak-jury", subject: `Доверие к SSH-ключу ${DEV_KEY} для ops@bak`, source: "auto" },
+  { kind: "changed", node_id: "bak", fact_type: "open_port", fact_id: "auto-port-bak-22", subject: "Открытый порт 22/tcp (ssh) на bak", source: "auto" },
 ];
 const ROUND_CHANGES_NO_PATH = [
   { kind: "added", node_id: "app", fact_type: "local_account", fact_id: "auto-acc-app-deploy", subject: "Учётная запись deploy на app", source: "auto" },
@@ -472,8 +367,7 @@ async function handleApi(req, res, url) {
   if (route === "POST /plans/preview") {
     const report = reports.get(body.snapshot_id);
     if (!report) return fail(res, 404, "not_found", "Снимок не найден");
-    const f = forecast(report.confirmed_paths, body.measure_ids);
-    return send(res, 200, { source_snapshot_id: body.snapshot_id, stale: false, stale_reason: null, selected_measure_ids: body.measure_ids, forecast: f, rejected_measures: [], applied_to_lab: false });
+    return send(res, 200, preview(body.snapshot_id, body.measure_ids));
   }
   if (route === "GET /comparisons") {
     const a = reports.get(url.searchParams.get("before"));
@@ -496,7 +390,7 @@ async function handleApi(req, res, url) {
     });
   }
   if (route === "GET /facts") {
-    const auto = baseReport.snapshot.facts.filter((f) => f.source === "auto").map((f) => ({ ...f, observed_at: iso(Date.now() - 4000) }));
+    const auto = fixtures.base.snapshot.facts.filter((f) => f.source === "auto").map((f) => ({ ...f, observed_at: iso(Date.now() - 4000) }));
     const items = [...manualFacts, ...auto];
     return send(res, 200, { manual_facts_version: 4, total_count: items.length, items });
   }
