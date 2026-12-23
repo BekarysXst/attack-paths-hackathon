@@ -1,0 +1,239 @@
+networks:
+  mgmt:
+    name: attack-paths-mgmt
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+  user:
+    name: attack-paths-user
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.0.0/24
+  core:
+    name: attack-paths-core
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  backend_data:
+
+services:
+  lab-ws:
+    container_name: lab-ws
+    hostname: ws
+    build:
+      context: .
+      dockerfile: lab/base/Dockerfile
+    image: attack-paths-lab-base:latest
+    environment:
+      NODE_ID: ws
+      AGENT_ID: agent-ws
+      BACKEND_URL: http://172.28.0.10:8000
+      REPORT_INTERVAL_SEC: "10"
+      ENABLE_SSHD: "false"
+    volumes:
+      - ./lab/nodes/ws:/etc/lab-node:ro
+      - ./lab/nodes/keys:/etc/lab-keys-src:ro
+    networks:
+      mgmt:
+        ipv4_address: 172.28.0.11
+      user:
+        ipv4_address: 172.29.0.11
+    sysctls:
+      net.ipv4.ip_forward: "0"
+    restart: unless-stopped
+
+  lab-web:
+    container_name: lab-web
+    hostname: web
+    build:
+      context: .
+      dockerfile: lab/base/Dockerfile
+    image: attack-paths-lab-base:latest
+    environment:
+      NODE_ID: web
+      AGENT_ID: agent-web
+      BACKEND_URL: http://172.28.0.10:8000
+      REPORT_INTERVAL_SEC: "10"
+      ENABLE_SSHD: "false"
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: "8080"
+      APP_URL: http://172.29.0.14:8000
+    volumes:
+      - ./lab/nodes/web:/etc/lab-node:ro
+      - ./lab/nodes/keys:/etc/lab-keys-src:ro
+      - ./lab/services:/opt/lab-services:ro
+    networks:
+      mgmt:
+        ipv4_address: 172.28.0.12
+      user:
+        ipv4_address: 172.29.0.12
+    sysctls:
+      net.ipv4.ip_forward: "0"
+    depends_on:
+      - lab-app
+    restart: unless-stopped
+
+  lab-dev:
+    container_name: lab-dev
+    hostname: dev
+    build:
+      context: .
+      dockerfile: lab/base/Dockerfile
+    image: attack-paths-lab-base:latest
+    environment:
+      NODE_ID: dev
+      AGENT_ID: agent-dev
+      BACKEND_URL: http://172.28.0.10:8000
+      REPORT_INTERVAL_SEC: "10"
+      ENABLE_SSHD: "true"
+    volumes:
+      - ./lab/nodes/dev:/etc/lab-node:ro
+      - ./lab/nodes/keys:/etc/lab-keys-src:ro
+    networks:
+      mgmt:
+        ipv4_address: 172.28.0.13
+      user:
+        ipv4_address: 172.29.0.13
+    sysctls:
+      net.ipv4.ip_forward: "0"
+    restart: unless-stopped
+
+  lab-app:
+    container_name: lab-app
+    hostname: app
+    build:
+      context: .
+      dockerfile: lab/base/Dockerfile
+    image: attack-paths-lab-base:latest
+    environment:
+      NODE_ID: app
+      AGENT_ID: agent-app
+      BACKEND_URL: http://172.28.0.10:8000
+      REPORT_INTERVAL_SEC: "10"
+      ENABLE_SSHD: "true"
+      APP_HOST: 0.0.0.0
+      APP_PORT: "8000"
+      DB_URL: http://172.30.0.16:5432
+    volumes:
+      - ./lab/nodes/app:/etc/lab-node:ro
+      - ./lab/nodes/keys:/etc/lab-keys-src:ro
+      - ./lab/services:/opt/lab-services:ro
+    networks:
+      mgmt:
+        ipv4_address: 172.28.0.14
+      user:
+        ipv4_address: 172.29.0.14
+      core:
+        ipv4_address: 172.30.0.14
+    sysctls:
+      net.ipv4.ip_forward: "0"
+    depends_on:
+      - lab-db
+    restart: unless-stopped
+
+  lab-bak:
+    container_name: lab-bak
+    hostname: bak
+    build:
+      context: .
+      dockerfile: lab/base/Dockerfile
+    image: attack-paths-lab-base:latest
+    environment:
+      NODE_ID: bak
+      AGENT_ID: agent-bak
+      BACKEND_URL: http://172.28.0.10:8000
+      REPORT_INTERVAL_SEC: "10"
+      ENABLE_SSHD: "true"
+      BACKUP_HOST: 172.28.0.15
+      BACKUP_PORT: "9090"
+      DB_URL: http://172.30.0.16:5432
+      BACKUP_DIR: /tmp/lab-backups
+    volumes:
+      - ./lab/nodes/bak:/etc/lab-node:ro
+      - ./lab/nodes/keys:/etc/lab-keys-src:ro
+      - ./lab/services:/opt/lab-services:ro
+    networks:
+      mgmt:
+        ipv4_address: 172.28.0.15
+      user:
+        ipv4_address: 172.29.0.15
+      core:
+        ipv4_address: 172.30.0.15
+    sysctls:
+      net.ipv4.ip_forward: "0"
+    depends_on:
+      - lab-db
+    restart: unless-stopped
+
+  lab-db:
+    container_name: lab-db
+    hostname: db
+    build:
+      context: .
+      dockerfile: lab/base/Dockerfile
+    image: attack-paths-lab-base:latest
+    environment:
+      NODE_ID: db
+      AGENT_ID: agent-db
+      BACKEND_URL: http://172.28.0.10:8000
+      REPORT_INTERVAL_SEC: "10"
+      ENABLE_SSHD: "true"
+      DB_HOST: 172.30.0.16
+      DB_PORT: "5432"
+      DB_PATH: /tmp/lab-db/control.sqlite3
+    volumes:
+      - ./lab/nodes/db:/etc/lab-node:ro
+      - ./lab/nodes/keys:/etc/lab-keys-src:ro
+      - ./lab/services:/opt/lab-services:ro
+    networks:
+      mgmt:
+        ipv4_address: 172.28.0.16
+      core:
+        ipv4_address: 172.30.0.16
+    sysctls:
+      net.ipv4.ip_forward: "0"
+    restart: unless-stopped
+
+  backend:
+    profiles: ["app"]
+    container_name: attack-paths-backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: attack-paths-backend:latest
+    ports:
+      - "8000:8000"
+    environment:
+      LAB_MODE: lab
+      AUTO_REMEDIATE: "false"
+      CONFIG_DIR: /app/config
+      DB_PATH: /app/data/attack_paths.sqlite3
+    volumes:
+      - backend_data:/app/data
+      - ./config:/app/config:ro
+    networks:
+      mgmt:
+        ipv4_address: 172.28.0.10
+    restart: unless-stopped
+
+  frontend:
+    profiles: ["app"]
+    container_name: attack-paths-frontend
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: attack-paths-frontend:latest
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+    networks:
+      - mgmt
+    restart: unless-stopped

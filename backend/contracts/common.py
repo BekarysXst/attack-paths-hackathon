@@ -35,6 +35,15 @@ FORBIDDEN_SECRET_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# Non-secret boolean configuration flags reported by sshd -T (SPEC 2.1, ARCH).
+SAFE_BOOLEAN_CONFIG_KEYS: frozenset[str] = frozenset(
+    {
+        "password_authentication",
+        "password_auth",
+        "password_auth_enabled",
+    }
+)
+
 FORBIDDEN_SECRET_PATTERNS: tuple[str, ...] = (
     "BEGIN OPENSSH PRIVATE KEY",
     "BEGIN RSA PRIVATE KEY",
@@ -60,6 +69,8 @@ def validate_no_secret_keys_or_values(payload: Any, *, field_path: str = "payloa
         for raw_key, value in payload.items():
             key_norm = str(raw_key).strip().lower()
             nested_path = f"{field_path}.{raw_key}"
+            if key_norm in SAFE_BOOLEAN_CONFIG_KEYS and (value is None or isinstance(value, bool)):
+                continue
             if key_norm in FORBIDDEN_SECRET_KEYS or any(
                 forbidden in key_norm
                 for forbidden in ("password", "private_key", "secret", "shadow", "passphrase")
