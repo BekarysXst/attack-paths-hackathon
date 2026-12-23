@@ -27,6 +27,7 @@ from backend.contracts.config_schemas import (
     WorkingOperationSpec,
 )
 from backend.contracts.domain import (
+    AttackPath,
     CheckRun,
     ComparisonResult,
     Fact,
@@ -110,6 +111,10 @@ class PlanPreviewResponse(StrictModel):
     selected_measure_ids: list[str]
     forecast: PlanForecast
     rejected_measures: list[RejectedMeasureInfo] = Field(default_factory=list)
+    residual_paths: list[AttackPath] = Field(
+        default_factory=list,
+        description="Пути, которые останутся после выбранных мер, включая обходные (до 5)",
+    )
     applied_to_lab: Literal[False] = False
 
 
