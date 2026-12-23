@@ -234,3 +234,19 @@ def test_measures_only_remove_possibilities_and_plan_is_really_minimal() -> None
         else:
             assert plan.optimality_status == PlanOptimalityStatus.INFEASIBLE_CONFLICT
     assert checked > 5
+
+
+def test_one_new_key_is_answered_with_one_measure_not_three_approved() -> None:
+    """The jury trusts one key on the repaired stand: revoking that key is the shortest answer."""
+    lab = _stand()
+    repaired = apply_measures_to_facts(
+        lab.facts, [m for m in CATALOG.measures if m.id in ("M-01", "M-03")]
+    )
+    lab.facts = list(repaired)
+    real_key = "SHA256:" + "B" * 43
+    lab.key("ws", real_key, origin="ssh_dir").trust("bak", real_key)
+    plan = _solve(lab)
+    assert plan.optimality_status == PlanOptimalityStatus.MINIMAL_PROVEN
+    assert plan.total_measures_count == 1
+    assert plan.measures[0].origin == "derived"
+    assert "утверждён" in (plan.conflict_explanation or "").lower()

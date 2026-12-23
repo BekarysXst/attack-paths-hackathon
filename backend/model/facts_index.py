@@ -63,11 +63,14 @@ class FactsIndex:
     simulated_vulns: list[Fact] = field(default_factory=list)
     accounts: dict[str, dict[str, Fact]] = field(default_factory=dict)
     reported_nodes: set[str] = field(default_factory=set)
+    observed_networks: dict[str, set[str]] = field(default_factory=dict)
+
+    def networks_of(self, node_id: str) -> set[str]:
+        """Declared networks plus those where the node was really seen: it may be re-plugged."""
+        return set(self.nodes[node_id].app_networks) | self.observed_networks.get(node_id, set())
 
     def shared_networks(self, a: str, b: str) -> list[str]:
-        nets_a = set(self.nodes[a].app_networks)
-        nets_b = set(self.nodes[b].app_networks)
-        return sorted(nets_a & nets_b & self.model_networks)
+        return sorted(self.networks_of(a) & self.networks_of(b) & self.model_networks)
 
     def ssh_ports(self, node_id: str) -> list[int]:
         ports = sorted(
@@ -180,6 +183,8 @@ def build_index(inventory: InventoryConfig, facts: Sequence[Fact]) -> FactsIndex
             previous = index.reach.get(key)
             if previous is None or (ok and not previous.reachable):
                 index.reach[key] = ReachInfo(network=str(net), reachable=ok, fact_id=fact.id)
+            if ok:
+                index.observed_networks.setdefault(fact.node_id, set()).add(str(net))
         elif kind == FactType.SSH_KEY_TRUST:
             if text_attr(fact, "key_id"):
                 raw_from = attrs.get("from_restrictions")
@@ -210,6 +215,7 @@ def build_index(inventory: InventoryConfig, facts: Sequence[Fact]) -> FactsIndex
     for (node_id, port), items in sorted(raw_services.items()):
         info = _merge_service(node_id, port, items, nets)
         index.services[(node_id, port)] = info  # no zones: listens outside the model networks
+        index.observed_networks.setdefault(node_id, set()).update(info.zones)
     index.key_trusts = [trusts[sig] for sig in sorted(trusts)]
     for (key_id, node_id), (needs_admin, fact) in sorted(holders.items()):
         index.key_holders.setdefault(key_id, []).append((node_id, needs_admin, fact))

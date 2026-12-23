@@ -1,12 +1,15 @@
 import { Ban, Undo2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import type { AttackPath, RemediationMeasureSpec, RemediationPlan, Report } from "../api/types";
+import { api, ApiError, describeError } from "../api/client";
+import type { AttackPath, Fact, RemediationMeasureSpec, RemediationPlan, Report } from "../api/types";
 import { PathSteps } from "../components/PathSteps";
 import { StandDiagram } from "../components/StandDiagram";
 import { Command, Empty, Notice, Tag, ToneIcon } from "../components/ui";
 import type { LabStore } from "../hooks/useLab";
 import { usePreview, useSoloEffects } from "../hooks/usePreview";
+import { savedAuthor } from "../lib/author";
 import { countOf, joinNumbers, plural } from "../lib/format";
+import { factsToRevoke } from "../lib/planFacts";
 import {
   humanize,
   manualInstruction,
@@ -17,7 +20,13 @@ import {
   rejectedMeasures,
 } from "../lib/words";
 
-export function PlanView({ store }: { store: LabStore }) {
+interface PlanViewProps {
+  store: LabStore;
+  canOperate: boolean;
+  onRefused: (message: string) => void;
+}
+
+export function PlanView({ store, canOperate, onRefused }: PlanViewProps) {
   const { lab, report } = store;
   const recommended = report?.recommended_plan?.selected_measure_ids ?? [];
   const recommendedKey = recommended.join("|");
@@ -69,6 +78,8 @@ export function PlanView({ store }: { store: LabStore }) {
                     .filter((n): n is number => n !== undefined)
                     .sort((a, b) => a - b)}
                   store={store}
+                  canOperate={canOperate}
+                  onRefused={onRefused}
                 />
               ))}
             </ol>
@@ -377,16 +388,72 @@ function Instruction({ label, text }: { label: string; text: string }) {
   );
 }
 
+/** Второй шаг меры: агент не видит, что доступ убран, поэтому это отмечает человек. */
+function RevokeStep({
+  fact,
+  store,
+  canOperate,
+  onRefused,
+}: {
+  fact: Fact;
+  store: LabStore;
+  canOperate: boolean;
+  onRefused: (message: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const revoke = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.revokeFact(fact.id, { reason: "Правка из плана выполнена", author: savedAuthor() });
+      await store.refresh();
+    } catch (err) {
+      if (err instanceof ApiError && err.isForbidden) {
+        onRefused(err.message);
+      } else {
+        setError(describeError(err));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Notice tone="accent" title="После команды отметьте, что это сделано">
+      <p>
+        Агент этого не видит. Сведение внёс человек: «{humanize(fact.subject, store.lab)}». Пока оно
+        действует, путь останется на экране.
+      </p>
+      {canOperate ? (
+        <button type="button" className="btn" disabled={busy} onClick={() => void revoke()}>
+          {busy ? "Записываем…" : "Сделано, сведение больше не действует"}
+        </button>
+      ) : (
+        <p className="muted">Отметить может оператор.</p>
+      )}
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
+    </Notice>
+  );
+}
+
 function MeasureCard({
   measure,
   order,
   closes,
   store,
+  canOperate,
+  onRefused,
 }: {
   measure: RemediationMeasureSpec;
   order: number;
   closes: number[];
   store: LabStore;
+  canOperate: boolean;
+  onRefused: (message: string) => void;
 }) {
   const breaks = measure.breaks_operations.map((id) => operationName(id, store.lab));
   return (
@@ -413,6 +480,15 @@ function MeasureCard({
         </Notice>
       )}
       <Instruction label={measureTitle(measure)} text={measure.command_template} />
+      {factsToRevoke(measure, store.report?.snapshot.facts ?? []).map((fact) => (
+        <RevokeStep
+          key={fact.id}
+          fact={fact}
+          store={store}
+          canOperate={canOperate}
+          onRefused={onRefused}
+        />
+      ))}
       <dl className="measure-facts">
         <div>
           <dt>

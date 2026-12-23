@@ -75,9 +75,7 @@ def validate_no_secret_keys_or_values(payload: Any, *, field_path: str = "payloa
                 forbidden in key_norm
                 for forbidden in ("password", "private_key", "secret", "shadow", "passphrase")
             ):
-                raise ValueError(
-                    f"Поле '{nested_path}' запрещено политикой обезличенности данных"
-                )
+                raise ValueError(f"Поле '{nested_path}' запрещено политикой обезличенности данных")
             validate_no_secret_keys_or_values(value, field_path=nested_path)
     elif isinstance(payload, list):
         for idx, item in enumerate(payload):

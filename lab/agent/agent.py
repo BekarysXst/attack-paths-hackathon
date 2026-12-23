@@ -41,6 +41,7 @@ DEFAULT_LAB_KEYS_DIR = "/etc/lab-keys"
 PASSWD_PATH = Path("/etc/passwd")
 GROUP_PATH = Path("/etc/group")
 SSHD_CONFIG_PATH = "/etc/ssh/sshd_config"
+RELOAD_GRACE_SEC = 3.0
 
 ADMIN_GROUPS: frozenset[str] = frozenset({"sudo", "wheel", "admin"})
 NON_LOGIN_SHELLS: frozenset[str] = frozenset({"nologin", "false", "sync", "halt", "shutdown"})
@@ -453,9 +454,7 @@ def collect_listening_services(
                 if ip_obj in mgmt_network:
                     # Strictly exclude mgmt-only listeners from application zones
                     continue
-                zones = sorted(
-                    net_id for net_id, cidr in app_networks.items() if ip_obj in cidr
-                )
+                zones = sorted(net_id for net_id, cidr in app_networks.items() if ip_obj in cidr)
 
         if not zones:
             continue
@@ -652,9 +651,24 @@ def _root_login(values: dict[str, list[str]]) -> str:
 
 
 def _most_permissive_root(options: Iterable[str]) -> str:
-    return max(
-        options, key=lambda v: ROOT_LOGIN_ORDER.index(v) if v in ROOT_LOGIN_ORDER else -1
-    )
+    return max(options, key=lambda v: ROOT_LOGIN_ORDER.index(v) if v in ROOT_LOGIN_ORDER else -1)
+
+
+def _reload_pending(config_files: Sequence[str], pid_files: Sequence[str]) -> bool:
+    """True when sshd settings were edited after the daemon last read them.
+
+    sshd rewrites its PID file on start and on reload. A fresh edit gets a few seconds: a script
+    normally reloads the daemon right after it.
+    """
+    sources = [Path(path) for path in config_files]
+    if SSHD_CONFIG_PATH in config_files:
+        sources += [Path(f"{SSHD_CONFIG_PATH}.d"), *Path(f"{SSHD_CONFIG_PATH}.d").glob("*.conf")]
+    try:
+        edited = max(path.stat().st_mtime for path in sources if path.exists())
+        loaded = min(Path(path).stat().st_mtime for path in pid_files)
+    except (OSError, ValueError):
+        return False
+    return edited > loaded and time.time() - edited > RELOAD_GRACE_SEC
 
 
 def query_sshd(
@@ -670,6 +684,7 @@ def query_sshd(
     state = SshdState(running=bool(titles))
     daemons = sorted({_daemon_options(title) for title in titles if SSHD_TITLE_RE.match(title)})
     results: list[dict[str, list[str]]] = []
+    pid_files: list[str] = []
     per_user: dict[str, list[dict[str, list[str]]]] = {}
     failed = False
 
@@ -678,6 +693,7 @@ def query_sshd(
         if base is None:
             failed = True
             continue
+        pid_files += base.get("pidfile", [])
         for raw in base.get("port", []):
             if raw.isdigit() and int(raw) not in state.config_ports:
                 state.config_ports.append(int(raw))
@@ -714,6 +730,10 @@ def query_sshd(
 
     if failed or not results:
         _log_once("sshd", "sshd -T failed: settings are reported as unknown")
+        return state
+    if state.running and _reload_pending(state.config_files, pid_files):
+        # `sshd -T` shows the edited files, the daemon still follows the old ones.
+        _log_once("sshd", "sshd config changed without reload: settings are reported as unknown")
         return state
 
     passwords = {_accepts_password(values) for values in results}
@@ -849,9 +869,7 @@ def _is_certificate_authority(line: str) -> bool:
         if _is_ssh_key_type(token):
             break
         options.append(token)
-    return any(
-        opt.lower() == "cert-authority" for opt in _split_csv_unquoted(" ".join(options))
-    )
+    return any(opt.lower() == "cert-authority" for opt in _split_csv_unquoted(" ".join(options)))
 
 
 def _compute_pubkey_sha256(key_b64: str) -> str | None:
@@ -1264,9 +1282,7 @@ def check_mgmt_isolation(
             and addr_obj in mgmt_network
             and port not in allowed_mgmt_ports
         ):
-            issues.append(
-                f"Служба {service}:{port} явно привязана к mgmt-адресу {bind_addr}"
-            )
+            issues.append(f"Служба {service}:{port} явно привязана к mgmt-адресу {bind_addr}")
 
     if issues:
         note = "; ".join(issues)

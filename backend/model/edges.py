@@ -230,9 +230,23 @@ def _ssh_key_edges(index: FactsIndex) -> tuple[list[Edge], dict[Token, list[Hold
                 continue
             for ch in _channels(index, from_id, to_id, index.ssh_ports(to_id), "SSH"):
                 source_ip = index.nodes[from_id].addresses.get(ch.network)
-                if not from_restriction_allows(limits, source_ip):
+                address_unknown = bool(limits) and source_ip is None
+                if not address_unknown and not from_restriction_allows(limits, source_ip):
                     continue
                 premises = [trust_premise]
+                if address_unknown:
+                    premises.append(
+                        Premise(
+                            id=f"cond-from-unknown-{from_id}-{to_id}-{ch.network}",
+                            label=(
+                                f"Адрес {from_id} в сети {ch.network} неизвестен, поэтому "
+                                "ограничение ключа по адресу не проверено"
+                            ),
+                            fact_ids=(),
+                            source="auto",
+                            satisfied=False,
+                        )
+                    )
                 if ch.service is not None:
                     if ch.service.pubkey_authentication is False:
                         continue
@@ -483,18 +497,16 @@ def _stored_credential_edges(index: FactsIndex) -> tuple[list[Edge], dict[Token,
             known.append(Holder(node_id=owner, needs_admin=False, premise=premise))
         # An SSH login keeps working when sshd is moved, so every SSH port of the target counts.
         ports = index.ssh_ports(to_id) if service == "ssh" else [credential_port(fact, "db")]
-        by_password = text_attr(fact, "cred_kind").lower() == "password"
+        cred_kind = text_attr(fact, "cred_kind").lower()
         for from_id in sorted(index.nodes):
             if from_id == to_id:
                 continue
             for ch in _channels(index, from_id, to_id, ports, service):
-                if (
-                    service == "ssh"
-                    and by_password
-                    and ch.service is not None
-                    and ch.service.password_authentication is False
-                ):
-                    continue
+                if service == "ssh" and ch.service is not None:
+                    if cred_kind == "password" and ch.service.password_authentication is False:
+                        continue
+                    if cred_kind == "ssh_key" and ch.service.pubkey_authentication is False:
+                        continue
                 edges.append(
                     Edge(
                         mech=f"{action}:{to_id}:{priv}:cred:{cred}",

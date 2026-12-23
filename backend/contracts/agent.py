@@ -129,7 +129,5 @@ class AgentNodeReport(StrictModel):
                     k.key_comment, field_path="authorized_keys.key_comment"
                 )
         for p in self.public_key_identities:
-            validate_no_secret_keys_or_values(
-                p.key_id, field_path="public_key_identities.key_id"
-            )
+            validate_no_secret_keys_or_values(p.key_id, field_path="public_key_identities.key_id")
         return self

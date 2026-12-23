@@ -224,9 +224,7 @@ def test_passphrase_and_pem_keys(tmp_path: Path) -> None:
     ssh_dir = Path(ops.home, ".ssh")
     locked = _keygen(ssh_dir / "locked", "locked@lab", "test-only")
     # Encrypted PEM hides the public half, so the neighbouring .pub is the only source.
-    pem = _keygen(
-        ssh_dir / "pem", "pem@lab", "test-only", "-t", "rsa", "-b", "2048", "-m", "PEM"
-    )
+    pem = _keygen(ssh_dir / "pem", "pem@lab", "test-only", "-t", "rsa", "-b", "2048", "-m", "PEM")
     found = {i["key_id"] for i in agent.collect_public_key_identities(tmp_path / "none", [ops])}
     assert found == {locked, pem}
 
@@ -307,9 +305,7 @@ def _patch_sshd(
 LISTENER = "sshd: /usr/sbin/sshd [listener] 0 of 10-100 startups"
 
 
-def test_sshd_config_failure_is_unknown(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_sshd_config_failure_is_unknown(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _patch_sshd(monkeypatch, lambda _a: (255, ""), [LISTENER])
     state = agent.query_sshd([_account(tmp_path)], [])
     report = agent.sshd_report(state, [("0.0.0.0", 2222, "ssh")])
@@ -371,9 +367,7 @@ def test_keyboard_interactive_counts_as_password_login(
     assert state.password_authentication is True
 
 
-def test_second_daemon_options_are_merged(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_second_daemon_options_are_merged(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     def handler(argv: list[str]) -> tuple[int, str]:
         if "-p" in argv:
             assert argv[2:] == ["-p", "2222", "-o", "PasswordAuthentication=yes"]
@@ -765,3 +759,21 @@ def test_moved_ssh_on_mgmt_address_keeps_isolation(monkeypatch: pytest.MonkeyPat
 
     assert verdict(("172.28.0.14", 2222, "ssh"))
     assert not verdict(("172.28.0.14", 9999, "http"))
+
+
+def test_edited_sshd_config_without_reload_is_reported_as_unknown(tmp_path: Path) -> None:
+    """`sshd -T` reads files, so an edit the daemon has not loaded must not look effective."""
+    config, pid = tmp_path / "sshd_config", tmp_path / "sshd.pid"
+    config.write_text("PasswordAuthentication no\n")
+    pid.write_text("1\n")
+    now = datetime.now(UTC).timestamp()
+
+    def pending(config_age: float, pid_age: float) -> bool:
+        os.utime(config, (now - config_age, now - config_age))
+        os.utime(pid, (now - pid_age, now - pid_age))
+        return bool(agent._reload_pending([str(config)], [str(pid)]))
+
+    assert pending(config_age=10, pid_age=60)
+    assert not pending(config_age=60, pid_age=10)
+    assert not pending(config_age=1, pid_age=60)  # a script is about to reload the daemon
+    assert not agent._reload_pending([str(config)], [str(tmp_path / "absent.pid")])

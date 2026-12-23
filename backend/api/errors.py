@@ -191,9 +191,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def _validation(_request: Request, exc: RequestValidationError) -> JSONResponse:
         details = [_describe_validation_error(dict(err)) for err in exc.errors()[:20]]
-        return problem_response(
-            422, "validation_error", "Ошибка валидации входных данных", details
-        )
+        return problem_response(422, "validation_error", "Ошибка валидации входных данных", details)
 
     @app.exception_handler(ApiProblem)
     async def _problem(_request: Request, exc: ApiProblem) -> JSONResponse:

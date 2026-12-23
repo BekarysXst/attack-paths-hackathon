@@ -79,8 +79,7 @@ def start_watchers(state: AppState) -> list[threading.Thread]:
     if state.settings.ops_watch_sec > 0:
         loops.append(("operations-watch", _operations_loop))
     threads = [
-        threading.Thread(target=loop, args=(state,), name=name, daemon=True)
-        for name, loop in loops
+        threading.Thread(target=loop, args=(state,), name=name, daemon=True) for name, loop in loops
     ]
     for thread in threads:
         thread.start()

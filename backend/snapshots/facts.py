@@ -140,8 +140,7 @@ def agent_report_to_facts(
                 fact_type=FactType.OPEN_PORT,
                 node_id=report.node_id,
                 subject=(
-                    f"Открытый порт {svc.port}/{svc.protocol} "
-                    f"({service}) на {report.node_id}"
+                    f"Открытый порт {svc.port}/{svc.protocol} ({service}) на {report.node_id}"
                 ),
                 attributes=attrs,
                 source=FactSource.AUTO,
@@ -447,9 +446,7 @@ def _find_conflict_for_manual_fact(
             refuted = _find_refuted_reachability(
                 reach_by_pair.get((mf.node_id, target_node), ()),
                 port=(
-                    _ssh_ports_of(ssh_by_node.get(target_node, ()))
-                    if target_svc == "ssh"
-                    else port
+                    _ssh_ports_of(ssh_by_node.get(target_node, ())) if target_svc == "ssh" else port
                 ),
             )
             if refuted is not None:

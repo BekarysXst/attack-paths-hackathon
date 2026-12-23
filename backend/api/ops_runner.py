@@ -183,9 +183,7 @@ class WorkingOperationsRunner:
                 details="HTTP 200, резервная копия проверена во временной области",
             )
 
-        detail_reason = _safe_detail(
-            payload.get("detail") or status_val or "verification_failed"
-        )
+        detail_reason = _safe_detail(payload.get("detail") or status_val or "verification_failed")
         return OperationCheckResult(
             operation_id=op.id,
             name=op.name,

@@ -40,9 +40,7 @@ def judge_operations(
     for result in results:
         before = before_fix.statuses.get(result.operation_id) if before_fix is not None else None
         if result.status == OperationStatus.FAILED:
-            same_lab = (
-                before_fix is not None and before_fix.facts_fingerprint == facts_fingerprint
-            )
+            same_lab = before_fix is not None and before_fix.facts_fingerprint == facts_fingerprint
             initial = (
                 before == OperationStatus.BASELINE_FAILED
                 or (before is None and has_paths)

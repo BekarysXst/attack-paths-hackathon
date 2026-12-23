@@ -169,9 +169,7 @@ class InventoryConfig(StrictModel):
                 )
             for dep in op.depends_on_nodes:
                 if dep not in node_ids:
-                    raise ValueError(
-                        f"Рабочая операция {op.id} зависит от неизвестного узла {dep}"
-                    )
+                    raise ValueError(f"Рабочая операция {op.id} зависит от неизвестного узла {dep}")
             for flow in op.required_flows:
                 if flow.from_node not in node_ids or flow.to_node not in node_ids:
                     raise ValueError(

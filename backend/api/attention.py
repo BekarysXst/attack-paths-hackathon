@@ -80,9 +80,7 @@ def _password_suggestions(
             continue
         seen_groups.add(group_id)
         covered.update(others)
-        suggestions.append(
-            suggest(group_id, [*others, node_id], others[0], ", ".join(others))
-        )
+        suggestions.append(suggest(group_id, [*others, node_id], others[0], ", ".join(others)))
     for node in inventory.nodes:
         if node.id not in covered:
             group_id = f"grp-{_label_part(user)}-{node.id}-{node_id}"
@@ -198,7 +196,8 @@ def _unknown_sshd_items(ssh_by_node: dict[str, list[Fact]]) -> list[AttentionIte
                 node_id=node_id,
                 title=f"Настройки SSH на узле {node_id} неизвестны",
                 details=(
-                    f"SSH слушает порт {ports}, но узел не смог прочитать действующие настройки. "
+                    f"SSH слушает порт {ports}, но действующие настройки узел не знает: их не "
+                    "удалось прочитать или файл изменили, а sshd не перезагрузили. "
                     "Разрешён ли вход по паролю, неизвестно, поэтому такие пути показаны как "
                     "условные. Проверьте конфигурацию на узле командой sshd -t."
                 ),

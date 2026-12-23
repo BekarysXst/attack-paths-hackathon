@@ -104,7 +104,9 @@ export function App() {
           {view === "paths" && (
             <PathsView store={store} canOperate={identity.canOperate} onRefused={onRefused} open={open} />
           )}
-          {view === "plan" && <PlanView store={store} />}
+          {view === "plan" && (
+            <PlanView store={store} canOperate={identity.canOperate} onRefused={onRefused} />
+          )}
           {view === "compare" && <CompareView store={store} canOperate={identity.canOperate} />}
           {view === "round" && (
             <RoundView

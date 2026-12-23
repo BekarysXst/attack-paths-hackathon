@@ -21,9 +21,13 @@ if [[ ! -f /etc/ssh/ssh_host_ed25519_key ]] && [[ ! -f /etc/ssh/ssh_host_rsa_key
 fi
 
 # 1. Node-specific initialization (authorized_keys, sshd overrides, state flags, etc.)
-if [[ -f /etc/lab-node/init.sh ]]; then
+# Only on the first start: a restarted node must keep applied measures and manual changes.
+# scripts/reset_lab.sh recreates the container, so the baseline is seeded again there.
+SEEDED=/var/lib/lab-state/seeded
+if [[ -f /etc/lab-node/init.sh && ! -f "$SEEDED" ]]; then
   echo "[entrypoint] Running /etc/lab-node/init.sh"
   bash /etc/lab-node/init.sh
+  touch "$SEEDED"
 fi
 
 # 2. Start sshd if enabled for this node

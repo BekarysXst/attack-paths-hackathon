@@ -82,7 +82,9 @@ if ! id -u temp >/dev/null 2>&1; then
   useradd -m -s /bin/bash temp
   printf "temp:%s\n" "$(od -An -N24 -tx1 /dev/urandom | tr -d " \n")" | chpasswd
 fi
-if [[ ! -f "$conf/05-jury-account.conf" ]]; then
+# The setting itself is checked, not the file: a measure may have switched passwords off since.
+if [[ "$("$cfg" password-state)" != "yes" ]]; then
+  "$cfg" unmark jury-account
   "$cfg" mark jury-account PasswordAuthentication KbdInteractiveAuthentication
   echo "PasswordAuthentication yes" > "$conf/05-jury-account.conf"
   reload
@@ -189,7 +191,14 @@ main() {
     undo)
       local target="${2:-}" item
       if [[ "$target" == "all" ]]; then
-        for item in "${WEAKNESSES[@]}"; do "undo_${item//-/_}"; done
+        local failed=()
+        for item in "${WEAKNESSES[@]}"; do
+          "${BASH_SOURCE[0]}" undo "$item" >/dev/null || failed+=("$item")
+        done
+        if ((${#failed[@]})); then
+          echo "Не удалось убрать: ${failed[*]}. Проверьте, что узлы запущены, или выполните scripts/reset_lab.sh" >&2
+          return 1
+        fi
         echo "Все слабости убраны: система должна вернуться к состоянию до изменений жюри."
         return 0
       fi

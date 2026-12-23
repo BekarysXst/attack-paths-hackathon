@@ -257,12 +257,15 @@ class _Search:
             )
         )
 
-    def run(self) -> list[RemediationMeasureSpec] | None:
+    def run(self, *, new_only: bool = False) -> list[RemediationMeasureSpec] | None:
+        """Smallest closing set; `new_only` skips sets of approved measures checked before."""
         for size in range(1, self.max_size + 1):
             best: tuple[tuple[int, int, tuple[str, ...]], list[RemediationMeasureSpec]] | None = (
                 None
             )
             for combo in combinations(self.measures, size):
+                if new_only and all(m.origin == "catalog" for m in combo):
+                    continue
                 if self.checked >= self.budget:
                     self.hit_limit = True
                     return best[1] if best else None
@@ -298,7 +301,7 @@ def solve_remediation_plan(
     max_subset_size: int | None = None,
     extra_measures: Sequence[RemediationMeasureSpec] = (),
 ) -> RemediationPlan:
-    """Find the smallest admissible plan; use derived measures only if approved ones fail."""
+    """Find the smallest admissible plan; at equal size approved measures win over derived ones."""
     goal = goal_id or snapshot.goal_id
     base = baseline_eval or _evaluate(inventory, weights, snapshot, goal)
 
@@ -398,13 +401,35 @@ def solve_remediation_plan(
                     ),
                 )
             continue
+        note = None
+        if measures is approved and len(stages) > 1 and len(chosen) > 1 and not search.hit_limit:
+            shorter = _Search(
+                inventory=inventory,
+                weights=weights,
+                snapshot=snapshot,
+                goal_id=goal,
+                measures=admissible,
+                budget=max_search_evaluations,
+                max_size=len(chosen) - 1,
+            )
+            fewer = shorter.run(new_only=True)
+            search.checked += shorter.checked
+            search.rejected += shorter.rejected[: _PROOF_ROWS - len(search.rejected)]
+            search.rejected_total += shorter.rejected_total
+            search.hit_limit = shorter.hit_limit
+            if fewer is not None:
+                note = (
+                    f"Только утверждёнными мерами понадобилось бы больше правок ({len(chosen)}): "
+                    + ", ".join(sorted(m.id for m in chosen))
+                    + ". Более короткий план использует новые меры, их должен согласовать владелец."
+                )
+                chosen = fewer
         new = [m.id for m in chosen if m.origin != "catalog"]
-        note = (
-            "Утверждённых мер недостаточно. Добавлены новые меры, их должен согласовать владелец: "
-            + ", ".join(new)
-            if new
-            else None
-        )
+        if new and note is None:
+            note = (
+                "Утверждённых мер недостаточно. Добавлены новые меры, их должен согласовать "
+                "владелец: " + ", ".join(new)
+            )
         if not base.complete_search:
             return result(
                 PlanOptimalityStatus.DATA_INCOMPLETE,

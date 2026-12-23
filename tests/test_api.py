@@ -71,9 +71,7 @@ class MockOpsRunner:
                     checked_at=now,
                     duration_ms=5,
                     details=(
-                        "mock check ok"
-                        if st == OperationStatus.PASSED
-                        else "mock check failed"
+                        "mock check ok" if st == OperationStatus.PASSED else "mock check failed"
                     ),
                     error=None if st == OperationStatus.PASSED else f"Сбой {op.id} в тесте",
                     recovery_hint=None if st == OperationStatus.PASSED else op.recovery_hint,
@@ -128,9 +126,7 @@ def _push_baseline_six_nodes(
             node_map["ws"].agent_id,
             ts,
             public_key_identities=(
-                [PublicKeyIdentityReport(user="ops", key_id="KEY-WS")]
-                if include_paths
-                else []
+                [PublicKeyIdentityReport(user="ops", key_id="KEY-WS")] if include_paths else []
             ),
             peer_reachability=(
                 [
@@ -200,9 +196,7 @@ def _push_baseline_six_nodes(
                 running=True, ports=[22], password_authentication=False, pubkey_authentication=True
             ),
             authorized_keys=(
-                [AuthorizedKeyReport(target_user="ops", key_id="KEY-WS")]
-                if include_paths
-                else []
+                [AuthorizedKeyReport(target_user="ops", key_id="KEY-WS")] if include_paths else []
             ),
             peer_reachability=(
                 [
@@ -242,9 +236,7 @@ def _push_baseline_six_nodes(
                 running=True, ports=[22], password_authentication=False, pubkey_authentication=True
             ),
             authorized_keys=(
-                [AuthorizedKeyReport(target_user="ops", key_id="KEY-WS")]
-                if include_paths
-                else []
+                [AuthorizedKeyReport(target_user="ops", key_id="KEY-WS")] if include_paths else []
             ),
             peer_reachability=[
                 PeerReachabilityReport(
@@ -268,9 +260,7 @@ def _push_baseline_six_nodes(
                 pubkey_authentication=True,
             ),
             public_key_identities=(
-                [PublicKeyIdentityReport(user="ops", key_id="KEY-BAK")]
-                if include_paths
-                else []
+                [PublicKeyIdentityReport(user="ops", key_id="KEY-BAK")] if include_paths else []
             ),
             peer_reachability=(
                 [
@@ -312,9 +302,7 @@ def _push_baseline_six_nodes(
                 pubkey_authentication=True,
             ),
             authorized_keys=(
-                [AuthorizedKeyReport(target_user="root", key_id="KEY-BAK")]
-                if include_paths
-                else []
+                [AuthorizedKeyReport(target_user="root", key_id="KEY-BAK")] if include_paths else []
             ),
             mgmt_isolation_ok=db_mgmt_isolation_ok,
         ),
@@ -444,9 +432,7 @@ def test_t07_goal_switch_and_comparison_refusal(tmp_path: Path) -> None:
         assert rep_admin["summary"]["found_confirmed_count"] == 0
         assert rep_admin["summary"]["verdict"] == OverallVerdict.NO_PATHS_VERIFIED.value
 
-        comp = client.get(
-            f"/api/v1/comparisons?before={snap_any}&after={snap_admin}"
-        )
+        comp = client.get(f"/api/v1/comparisons?before={snap_any}&after={snap_admin}")
         assert comp.status_code == 200
         comp_data = comp.json()
         assert comp_data["comparable"] is False
@@ -527,9 +513,7 @@ def test_t13_and_t16_remediation_comparison_and_staleness(tmp_path: Path) -> Non
             == "В пределах проверенной модели путей до базы не найдено. Рабочие сервисы доступны"
         )
 
-        comp = client.get(
-            f"/api/v1/comparisons?before={snap_before}&after={snap_after}"
-        )
+        comp = client.get(f"/api/v1/comparisons?before={snap_before}&after={snap_after}")
         assert comp.status_code == 200
         comp_data = comp.json()
         assert comp_data["comparable"] is True
@@ -538,8 +522,7 @@ def test_t13_and_t16_remediation_comparison_and_staleness(tmp_path: Path) -> Non
         assert comp_data["persisted_paths"] == []
         assert comp_data["verdict"] == OverallVerdict.NO_PATHS_VERIFIED.value
         assert all(
-            op["status"] == OperationStatus.PASSED.value
-            for op in comp_data["after_operations"]
+            op["status"] == OperationStatus.PASSED.value for op in comp_data["after_operations"]
         )
 
 
@@ -910,9 +893,7 @@ def test_t19_rbac_unknown_node_and_canary_leak_prevention(
     with sqlite3.connect(db_file) as conn:
         tables = [
             row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         ]
         for table in tables:
             rows = conn.execute(f"SELECT * FROM {table}").fetchall()

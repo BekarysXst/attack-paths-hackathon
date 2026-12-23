@@ -142,9 +142,7 @@ def build_probe_targets(
     ][:_MAX_PROBE_TARGETS]
 
 
-def _drop_unknown_places(
-    report: AgentNodeReport, inventory: InventoryConfig
-) -> AgentNodeReport:
+def _drop_unknown_places(report: AgentNodeReport, inventory: InventoryConfig) -> AgentNodeReport:
     """Ignore zones, networks and peers outside the inventory: the lab has fixed borders."""
     node_ids = {n.id for n in inventory.nodes}
     nets = {net.id for net in inventory.networks if net.included_in_model}
@@ -178,9 +176,7 @@ class SnapshotService:
         """Accept a push report only from a registered inventory node with matching agent_id."""
         node_spec = inventory.node_map().get(report.node_id)
         if node_spec is None:
-            raise ValueError(
-                "Неизвестный узел не зарегистрирован в инвентаре стенда"
-            )
+            raise ValueError("Неизвестный узел не зарегистрирован в инвентаре стенда")
         if report.agent_id != node_spec.agent_id:
             raise ValueError(
                 f"Поле agent_id не соответствует зарегистрированному агенту узла '{report.node_id}'"
@@ -247,9 +243,7 @@ class SnapshotService:
                 else None
             )
 
-        node_coverage = observe_coverage(
-            inventory, latest_reports, now=ts_now, answered=answered
-        )
+        node_coverage = observe_coverage(inventory, latest_reports, now=ts_now, answered=answered)
         missing_reasons = [
             reason
             for nc in node_coverage
@@ -326,9 +320,7 @@ class SnapshotService:
             snapshot = SnapshotService.build_snapshot(
                 db, inventory, weights, goal_id=goal_id, started_at=started_at, now=now
             )
-            return db.save_snapshot(
-                snapshot, facts_fingerprint=facts_fingerprint(snapshot.facts)
-            )
+            return db.save_snapshot(snapshot, facts_fingerprint=facts_fingerprint(snapshot.facts))
 
 
 __all__ = ["SnapshotService", "build_probe_targets", "nodes_with_fresh_reports", "observe_coverage"]

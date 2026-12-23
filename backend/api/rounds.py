@@ -76,8 +76,7 @@ def measure_elapsed(state: AppState, jury_round: JuryRound, moment: Moment) -> E
         if wall_ms - monotonic_ms <= _CLOCK_TOLERANCE_MS:
             return Elapsed(ms=monotonic_ms, clock="monotonic")
     event_offsets = [
-        int((e.timestamp - jury_round.started_at).total_seconds() * 1000)
-        for e in jury_round.events
+        int((e.timestamp - jury_round.started_at).total_seconds() * 1000) for e in jury_round.events
     ]
     return Elapsed(ms=max(0, wall_ms, *event_offsets), clock="wall")
 
@@ -92,9 +91,7 @@ def present_round(
     return jury_round.model_copy(update={"elapsed_ms": elapsed.ms})
 
 
-def _event(
-    now: datetime, kind: str, message: str, snapshot_id: str | None = None
-) -> RoundEvent:
+def _event(now: datetime, kind: str, message: str, snapshot_id: str | None = None) -> RoundEvent:
     return RoundEvent(timestamp=now, kind=kind, message=message, snapshot_id=snapshot_id)
 
 
@@ -383,13 +380,10 @@ def mark_shown(
 
         elapsed = measure_elapsed(state, jury_round, moment)
         within_limit = elapsed.ms <= jury_round.limit_ms
-        verdict_text = (
-            f"Результат показан за {elapsed.ms} мс "
-            + (
-                f"(в пределах норматива ≤ {jury_round.limit_ms} мс)"
-                if within_limit
-                else f"(превышен норматив {jury_round.limit_ms} мс)"
-            )
+        verdict_text = f"Результат показан за {elapsed.ms} мс " + (
+            f"(в пределах норматива ≤ {jury_round.limit_ms} мс)"
+            if within_limit
+            else f"(превышен норматив {jury_round.limit_ms} мс)"
         )
         events = list(jury_round.events)
         if elapsed.clock == "wall":

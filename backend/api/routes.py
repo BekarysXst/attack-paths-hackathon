@@ -125,9 +125,7 @@ def _with_plan_staleness(state: AppState, report: Report) -> Report:
         return report
     stale, reason = check_plan_staleness(
         plan,
-        latest_snapshot_id=_latest_id_for_plan(
-            state, report.snapshot_id, report.snapshot.goal_id
-        ),
+        latest_snapshot_id=_latest_id_for_plan(state, report.snapshot_id, report.snapshot.goal_id),
         current_manual_facts_version=state.db.get_manual_facts_version(),
     )
     return report.model_copy(

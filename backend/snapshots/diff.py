@@ -46,9 +46,7 @@ def semantic_facts(facts: Iterable[Fact]) -> dict[str, Fact]:
     Automatic facts stay even when their node went silent (freshness is tracked per node).
     Revoked, replaced and expired manual facts no longer describe anything, so they drop out.
     """
-    return {
-        f.id: f for f in facts if f.source == FactSource.AUTO or f.status == FactStatus.ACTIVE
-    }
+    return {f.id: f for f in facts if f.source == FactSource.AUTO or f.status == FactStatus.ACTIVE}
 
 
 def facts_fingerprint(facts: Iterable[Fact]) -> str:

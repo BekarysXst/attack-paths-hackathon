@@ -153,9 +153,7 @@ def test_init_schema_idempotent_and_enables_wal_pragmas(tmp_path: Path) -> None:
 
         tables = {
             row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
         assert {
             "schema_migrations",

@@ -153,6 +153,26 @@ try {
   await juryRound('copy-key', 'исправленный стенд');
   await juryRound('trust-key', 'исправленный стенд');
 
+  await step('На новую слабость предложена одна правка, после неё база снова закрыта', async () => {
+    jury('trust-key');
+    try {
+      await tab('Пути');
+      await seen('База под угрозой', 40_000);
+      await tab('План');
+      await seen('Почему хватит одной правки', 40_000);
+      await seen('не согласована');
+      const [command, ...rest] = await planCommands();
+      if (rest.length) throw new Error(`правок ${rest.length + 1}`);
+      await shot('06-one-measure');
+      execute(command);
+      await tab('Пути');
+      await seen('База закрыта в пределах проверенной модели', 60_000);
+    } finally {
+      jury('undo', 'trust-key');
+      await cleanUp();
+    }
+  });
+
   await step('Браузер не ходил наружу, ошибок в консоли нет', async () => {
     const origin = new URL(URL_UI).origin;
     const foreign = page.requests.filter((u) => !u.startsWith(origin) && !/^(data|blob|about):/.test(u));

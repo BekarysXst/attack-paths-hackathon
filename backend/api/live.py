@@ -101,9 +101,7 @@ class LiveTracker:
                     self._facts = snapshot.facts
                     self._fingerprint = facts_fingerprint(snapshot.facts)
                     self._facts_key = key
-            return CurrentState(
-                coverage=coverage, facts=self._facts, fingerprint=self._fingerprint
-            )
+            return CurrentState(coverage=coverage, facts=self._facts, fingerprint=self._fingerprint)
 
     def drift_from(self, snapshot_id: str, current: CurrentState) -> Drift | None:
         """Compare the current state with a stored snapshot; None if it does not exist."""

@@ -368,3 +368,57 @@ def _assert_route_is_causal(path: AttackPath) -> None:
         assert action.carried_from_node is None or action.carried_from_node in controlled
         controlled.add(action.to_node)
     assert path.actions[-1].to_node == "db"
+
+
+def test_node_attached_to_another_network_is_not_a_blind_spot() -> None:
+    """`docker network connect core lab-ws`: the agent sees app over core, so must the model."""
+    lab = Lab().ssh("app", zones=["core"]).key("ws", "K").trust("app", "K")
+    lab.add(FactType.OPEN_PORT, "db", port=5432, service="db", zones=["core"])
+    lab.reach("app", "db", 5432)
+    lab.add(
+        FactType.STORED_CREDENTIAL,
+        "app",
+        "db",
+        cred_id="c",
+        target_service="db",
+        target_port=5432,
+        target_access_level="any",
+    )
+    before = evaluate_model(inventory=INV, weights=WEIGHTS, facts=lab.facts, goal_id="db_any")
+    assert not before.confirmed_paths
+    lab.add(FactType.NETWORK_REACHABILITY, "ws", "app", network="core", port=22, reachable=True)
+    after = evaluate_model(inventory=INV, weights=WEIGHTS, facts=lab.facts, goal_id="db_any")
+    assert len(after.confirmed_paths) == 1
+
+
+def test_from_restriction_with_unknown_source_address_is_conditional() -> None:
+    lab = Lab().ssh("app", zones=["core"]).key("ws", "K")
+    lab.add(
+        FactType.SSH_KEY_TRUST,
+        "app",
+        target_user="ops",
+        key_id="K",
+        from_restrictions=["172.30.0.0/24"],
+    )
+    lab.add(FactType.NETWORK_REACHABILITY, "ws", "app", network="core", port=22, reachable=True)
+    edges = [e for e in build_attack_graph(build_index(INV, lab.facts)).edges if e.network]
+    assert [(e.to_state[0], e.confirmed) for e in edges if e.from_node == "ws"] == [("app", False)]
+
+
+def test_stored_ssh_key_needs_public_key_login() -> None:
+    def moves(pubkey: bool) -> int:
+        lab = Lab().ssh("app", pubkey_authentication=pubkey).reach("web", "app", 22)
+        lab.add(
+            FactType.STORED_CREDENTIAL,
+            "web",
+            "app",
+            cred_id="c",
+            cred_kind="ssh_key",
+            target_service="ssh",
+            target_port=22,
+            target_access_level="any",
+        )
+        return len(build_attack_graph(build_index(INV, lab.facts)).edges)
+
+    assert moves(True) > 0
+    assert moves(False) == 0

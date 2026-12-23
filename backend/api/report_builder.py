@@ -210,9 +210,7 @@ def _compute_summary(
             "Нарушена изоляция служебной сети mgmt: стенд не соответствует заявленной конфигурации"
         )
         headline = "Нарушена изоляция служебной сети mgmt"
-        subheadline = (
-            "Сеть управления mgmt не должна участвовать в прикладных переходах стенда"
-        )
+        subheadline = "Сеть управления mgmt не должна участвовать в прикладных переходах стенда"
         verdict_text = (
             "Нарушена изоляция служебной сети mgmt: стенд не соответствует заявленной конфигурации"
         )
@@ -254,9 +252,8 @@ def _compute_summary(
             failed_names = ", ".join(op.operation_id for op in failed_ops)
             hints = [op.recovery_hint for op in failed_ops if op.recovery_hint]
             headline = "План не принят: нарушена обязательная рабочая операция"
-            subheadline = (
-                f"Не пройдены операции: {failed_names}. "
-                + (hints[0] if hints else "Восстановите рабочий сервис и повторите проверку.")
+            subheadline = f"Не пройдены операции: {failed_names}. " + (
+                hints[0] if hints else "Восстановите рабочий сервис и повторите проверку."
             )
             verdict_text = (
                 "План не принят: пути исчезли, но обязательная рабочая операция "
@@ -305,8 +302,7 @@ def _compute_summary(
             headline = f"Путей до {target_label} не найдено"
             subheadline = "Обязательные рабочие сервисы доступны и подтверждены"
             verdict_text = (
-                "В пределах проверенной модели путей до базы не найдено. "
-                "Рабочие сервисы доступны"
+                "В пределах проверенной модели путей до базы не найдено. Рабочие сервисы доступны"
             )
 
     else:
@@ -314,9 +310,7 @@ def _compute_summary(
         green_allowed = False
         if eval_res.found_confirmed_count > 0:
             n_conf = eval_res.found_confirmed_count
-            blocked_reasons.append(
-                f"Найдено подтверждённых путей: {n_conf}"
-            )
+            blocked_reasons.append(f"Найдено подтверждённых путей: {n_conf}")
             if eval_res.count_lower_bound_only:
                 headline = (
                     f"До {target_label} найдено не менее {n_conf} "
@@ -478,10 +472,7 @@ def _describe_manual_fact_changes(
         elif fb.subject != fa.subject or fb.attributes != fa.attributes:
             changes.append(f"Обновлён ручной факт {fid} ({fa.subject})")
 
-    if (
-        before_snap.manual_facts_version != after_snap.manual_facts_version
-        and not changes
-    ):
+    if before_snap.manual_facts_version != after_snap.manual_facts_version and not changes:
         changes.append(
             f"Изменилась версия ручных фактов: "
             f"v{before_snap.manual_facts_version} → v{after_snap.manual_facts_version}"
@@ -490,9 +481,7 @@ def _describe_manual_fact_changes(
     return changes
 
 
-def _comparison_verdict(
-    before_report: Report, after_report: Report
-) -> tuple[OverallVerdict, str]:
+def _comparison_verdict(before_report: Report, after_report: Report) -> tuple[OverallVerdict, str]:
     """Green in a comparison also needs working operations in its own "before" snapshot."""
     summary = after_report.summary
     if not summary.green_allowed:
@@ -537,9 +526,8 @@ def compare_reports(
         )
     before_nodes = {nc.node_id for nc in before_snap.node_coverage}
     after_nodes = {nc.node_id for nc in after_snap.node_coverage}
-    if (
-        before_snap.expected_nodes_count != after_snap.expected_nodes_count
-        or (before_nodes and after_nodes and before_nodes != after_nodes)
+    if before_snap.expected_nodes_count != after_snap.expected_nodes_count or (
+        before_nodes and after_nodes and before_nodes != after_nodes
     ):
         refusal_reasons.append("Различается состав узлов стенда")
     if before_snap.start_node != after_snap.start_node:

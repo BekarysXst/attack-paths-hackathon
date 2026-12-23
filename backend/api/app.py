@@ -124,9 +124,7 @@ def create_app(
         settings=loaded_settings,
     )
 
-    fastapi_app.add_middleware(
-        ProtectionMiddleware, max_body_bytes=loaded_settings.max_body_bytes
-    )
+    fastapi_app.add_middleware(ProtectionMiddleware, max_body_bytes=loaded_settings.max_body_bytes)
     if loaded_settings.cors_origins:
         fastapi_app.add_middleware(
             CORSMiddleware,
