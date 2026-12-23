@@ -30,6 +30,7 @@ ensure() {
 for node in WS WEB DEV APP BAK DB; do
   ensure "AGENT_TOKEN_${node}" "$(random_hex)"
 done
+ensure LAB_OPS_LOGIN "$(random_hex)"
 ensure OPERATOR_CODE "$(random_code)"
 
 if ((added > 0)); then

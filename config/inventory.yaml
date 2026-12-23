@@ -174,9 +174,10 @@ baseline_declarative_facts:
     source: "manual"
     is_simulation: false
     author: "lab-owner"
-    rationale: "Учебный факт владельца стенда: учётная запись обслуживания на dev и bak использует одинаковый пароль (группа grp-ops-01)"
+    rationale: "Владелец стенда задал учётной записи ops один случайный пароль на dev и bak (группа grp-ops-01). Сам пароль приложению неизвестен"
     attributes:
       group_id: "grp-ops-01"
+      target_user: "ops"
       nodes: ["dev", "bak"]
       target_service: "ssh"
       target_access_level: "any"

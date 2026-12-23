@@ -5,6 +5,11 @@ if ! id -u ops >/dev/null 2>&1; then
   useradd -m -s /bin/bash ops
 fi
 
+# Baseline weakness: ops has the same random password on dev and bak (group grp-ops-01).
+if [[ -n "${LAB_OPS_LOGIN:-}" ]]; then
+  printf 'ops:%s\n' "$LAB_OPS_LOGIN" | chpasswd
+fi
+
 mkdir -p /etc/lab-keys /tmp/lab-backups
 if [[ -f /etc/lab-keys-src/bak.pub ]]; then
   cp /etc/lab-keys-src/bak.pub /etc/lab-keys/bak.pub

@@ -50,6 +50,8 @@ def _stand() -> Lab:
                     lab.reach(a, b, port)
         lab.key(a, f"K-{a}", origin="lab_label")
         lab.add(FactType.MGMT_ISOLATION, a, mgmt_isolation_ok=True)
+        login = "enabled" if a in ("dev", "bak") else "locked"
+        lab.add(FactType.LOCAL_ACCOUNT, a, user="ops", pwd_login=login, expected=True)
     lab.trust("app", "K-ws").trust("dev", "K-ws").trust("db", "K-bak", "root")
     for spec in INV.baseline_declarative_facts:
         lab.add(
