@@ -46,11 +46,11 @@ export function PathsView({ store, canOperate, onRefused, open }: PathsViewProps
           store.link === "lost"
             ? "Сервер анализа не отвечает"
             : lab && !store.checking
-              ? "Проверок ещё не было"
+              ? freshness.title
               : "Собираем данные стенда"
         }>
         <p>
-          {lab && store.link === "ok"
+          {lab && store.link === "ok" && freshness.kind !== "loading_new"
             ? "Узлы пришлют свежие отчёты, и сервер найдёт пути до базы."
             : freshness.detail}
         </p>

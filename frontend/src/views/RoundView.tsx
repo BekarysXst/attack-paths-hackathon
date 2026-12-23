@@ -40,6 +40,7 @@ export function RoundView({ store, controller, canOperate, onRefused }: RoundVie
           canOperate={canOperate}
           limitMs={lab.timing.jury_round_limit_ms}
           baselineReady={decideBaseline(store.report, store.freshness.trusted) === "use_current"}
+          silent={store.freshness.kind === "nodes_silent" ? store.freshness.detail : null}
         />
       ) : (
         <div className="round-grid">
@@ -105,11 +106,14 @@ function Intro({
   canOperate,
   limitMs,
   baselineReady,
+  silent,
 }: {
   controller: RoundController;
   canOperate: boolean;
   limitMs: number;
   baselineReady: boolean;
+  /** Кто из узлов молчит: без всех шести сервер раунд не начнёт. */
+  silent: string | null;
 }) {
   return (
     <section className="panel intro">
@@ -140,7 +144,9 @@ function Intro({
             <ToneIcon tone={baselineReady ? "ok" : "warn"} />
             {baselineReady
               ? "Исходное состояние свежее, отсчёт пойдёт сразу."
-              : "Исходное состояние не свежее: сначала сами снимем новое, это несколько секунд."}
+              : silent
+                ? `Раунд начнётся, когда ответят все узлы. ${silent}`
+                : "Исходное состояние не свежее: сначала сами снимем новое, это несколько секунд."}
           </p>
         </>
       ) : (

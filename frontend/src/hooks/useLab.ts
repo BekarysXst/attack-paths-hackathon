@@ -13,6 +13,7 @@ const DIFF_VISIBLE_MS = 30000;
 /** Один сорвавшийся запрос — не потеря связи: предупреждаем со второго подряд. */
 const FAILURES_BEFORE_LOST = 2;
 const LAST_ROUND_KEY = "attack-paths-last-round";
+const GOAL_KEY = "attack-paths-goal";
 
 export const monotonicNow = (): number => performance.now();
 
@@ -47,17 +48,17 @@ function makeKey(): string {
   return `ui-${random}`;
 }
 
-function rememberRound(id: string): void {
+function remember(key: string, value: string): void {
   try {
-    window.sessionStorage.setItem(LAST_ROUND_KEY, id);
+    window.sessionStorage.setItem(key, value);
   } catch {
-    // После перезагрузки страницы итог прошлого раунда просто не восстановится.
+    // После перезагрузки страницы выбор и итог прошлого раунда просто не восстановятся.
   }
 }
 
-function rememberedRound(): string | null {
+function remembered(key: string): string | null {
   try {
-    return window.sessionStorage.getItem(LAST_ROUND_KEY);
+    return window.sessionStorage.getItem(key);
   } catch {
     return null;
   }
@@ -96,7 +97,7 @@ export function useLab(onRefused: (message: string) => void): LabStore {
       return;
     }
     roundRef.current = round;
-    rememberRound(round.id);
+    remember(LAST_ROUND_KEY, round.id);
     setRoundReading({ round, receivedAt: monotonicNow() });
   }, []);
 
@@ -162,10 +163,21 @@ export function useLab(onRefused: (message: string) => void): LabStore {
     try {
       const next = await api.getLab();
       if (!goalChosen.current && next.goals.length > 0) {
-        const preferred = next.goals.find((g) => g.is_default) ?? next.goals[0];
+        // Сервер сам перепроверяет ту цель, что проверялась последней: с неё и начинаем,
+        // иначе после обновления страницы на экране остался бы неживой снимок.
+        const last = next.latest_snapshot_id ? await api.getReport(next.latest_snapshot_id) : null;
+        const known = (id?: string | null) => next.goals.find((g) => g.id === id);
+        const preferred =
+          known(remembered(GOAL_KEY)) ??
+          known(last?.snapshot.goal_id) ??
+          next.goals.find((g) => g.is_default) ??
+          next.goals[0];
         goalChosen.current = true;
         goalRef.current = preferred.id;
         setGoalId(preferred.id);
+        if (last?.snapshot.goal_id === preferred.id) {
+          showReport(last);
+        }
       }
       if (next.live) {
         const anchor = anchorClock(next.live.server_time, monotonicNow());
@@ -178,7 +190,7 @@ export function useLab(onRefused: (message: string) => void): LabStore {
       const known = roundRef.current;
       const roundId =
         next.active_round_id ??
-        (isRoundActive(known) ? known.id : known ? null : rememberedRound());
+        (isRoundActive(known) ? known.id : known ? null : remembered(LAST_ROUND_KEY));
       if (roundId) {
         try {
           setRound(await api.getRound(roundId));
@@ -205,7 +217,7 @@ export function useLab(onRefused: (message: string) => void): LabStore {
       }
       return false;
     }
-  }, [loadLatest, setRound]);
+  }, [loadLatest, setRound, showReport]);
   const refresh = useCallback(async () => {
     await poll();
   }, [poll]);
@@ -318,6 +330,8 @@ export function useLab(onRefused: (message: string) => void): LabStore {
       goalRef.current = next;
       goalChosen.current = true;
       handledLatest.current = null;
+      remember(GOAL_KEY, next);
+      setResolvedLatestId(null);
       setGoalId(next);
       void refresh();
     },
@@ -342,7 +356,8 @@ export function useLab(onRefused: (message: string) => void): LabStore {
 
   return {
     lab,
-    report,
+    // Ответ на другой вопрос не показываем вовсе, а не с оговоркой.
+    report: report?.snapshot.goal_id === goalId ? report : null,
     names,
     link,
     freshness,

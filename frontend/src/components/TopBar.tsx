@@ -3,6 +3,7 @@ import type { CheckRun } from "../api/types";
 import type { Identity } from "../hooks/useIdentity";
 import type { LabStore } from "../hooks/useLab";
 import type { NodeNames } from "../lib/words";
+import { isRoundActive } from "../lib/round";
 import { ToneIcon } from "./ui";
 
 function checkPhase(check: CheckRun | null, names: NodeNames): string {
@@ -23,6 +24,7 @@ function checkPhase(check: CheckRun | null, names: NodeNames): string {
 
 export function TopBar({ store, identity }: { store: LabStore; identity: Identity }) {
   const { lab, freshness, checking, check, names, goalId } = store;
+  const roundActive = isRoundActive(store.roundReading?.round ?? null);
   return (
     <header className="topbar">
       <div className="brand">
@@ -50,7 +52,14 @@ export function TopBar({ store, identity }: { store: LabStore; identity: Identit
             <select
               className="input"
               value={goalId}
-              onChange={(e) => store.selectGoal(e.target.value)}
+              disabled={checking || roundActive}
+              onChange={(e) => {
+                store.selectGoal(e.target.value);
+                if (identity.canOperate) {
+                  // Сервер перепроверяет сам только последнюю проверенную цель.
+                  void store.runCheck();
+                }
+              }}
             >
               {lab.goals.map((g) => (
                 <option key={g.id} value={g.id}>
