@@ -2,7 +2,7 @@
 # Основание: SPEC.md v1.0 (разделы 2, 2.2, 4, 8) и ARCH.md
 schema_version: "1.0.0"
 inventory_version: "1.0.0"
-rules_version: "1.0.0"
+rules_version: "1.1.0"
 
 lab:
   id: "edu-stand-6"
@@ -204,9 +204,10 @@ baseline_declarative_facts:
     source: "manual"
     is_simulation: false
     author: "lab-owner"
-    rationale: "Учебный факт: на узле web оставлен сервисный доступ для отладки SSH на app"
+    rationale: "Учебный факт: на узле web оставлен отладочный SSH-ключ для входа на app. Поэтому выключенный вход по паролю этот доступ не закрывает"
     attributes:
       cred_id: "cred-web-app-ssh"
+      cred_kind: "ssh_key"
       target_service: "ssh"
       target_port: 22
       target_access_level: "any"

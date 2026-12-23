@@ -1991,11 +1991,23 @@
             ],
             "title": "Group Id"
           },
+          "key_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Id"
+          },
           "kind": {
             "enum": [
               "block_service_in_network",
               "revoke_ssh_key_trust",
               "disable_ssh_password_auth",
+              "lock_account",
               "remove_simulated_vuln",
               "revoke_stored_credential",
               "revoke_password_reuse",
@@ -2573,6 +2585,14 @@
               "$ref": "#/components/schemas/RejectedMeasureInfo"
             },
             "title": "Rejected Measures",
+            "type": "array"
+          },
+          "residual_paths": {
+            "description": "Пути, которые останутся после выбранных мер, включая обходные (до 5)",
+            "items": {
+              "$ref": "#/components/schemas/AttackPath"
+            },
+            "title": "Residual Paths",
             "type": "array"
           },
           "selected_measure_ids": {

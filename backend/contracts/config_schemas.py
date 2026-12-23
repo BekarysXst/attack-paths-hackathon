@@ -210,6 +210,7 @@ class MeasureEffectSpec(StrictModel):
         "block_service_in_network",
         "revoke_ssh_key_trust",
         "disable_ssh_password_auth",
+        "lock_account",
         "remove_simulated_vuln",
         "revoke_stored_credential",
         "revoke_password_reuse",
@@ -220,6 +221,7 @@ class MeasureEffectSpec(StrictModel):
     target_node_id: str | None = None
     source_node_id: str | None = None
     target_user: str | None = None
+    key_id: str | None = None
     service: str | None = None
     port: int | None = None
     network: str | None = None

@@ -1,7 +1,8 @@
-"""Remediation plan solver and full-model forecast simulator (E4-1)."""
+"""Remediation plan solver, derived measures and full-model forecast."""
 
+from backend.plans.derive import derive_measures
+from backend.plans.effects import apply_measures_to_facts, broken_operations
 from backend.plans.solver import (
-    apply_measures_to_facts,
     check_plan_staleness,
     preview_remediation_plan,
     solve_remediation_plan,
@@ -9,7 +10,9 @@ from backend.plans.solver import (
 
 __all__ = [
     "apply_measures_to_facts",
+    "broken_operations",
     "check_plan_staleness",
+    "derive_measures",
     "preview_remediation_plan",
     "solve_remediation_plan",
 ]
