@@ -24,8 +24,21 @@ from typing import Any
 import httpx
 
 BASE_URL = "http://127.0.0.1:5173/api/v1"
-OP_HEADERS = {"X-Role": "operator"}
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _operator_code() -> str:
+    """Read the operator code created by scripts/init_env.sh (empty when it is not set)."""
+    env_file = ROOT / ".env"
+    if not env_file.is_file():
+        return ""
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith("OPERATOR_CODE="):
+            return line.split("=", 1)[1].strip()
+    return ""
+
+
+OP_HEADERS = {"X-Role": "operator", "X-Operator-Code": _operator_code()}
 
 
 def run_cmd(cmd: list[str], *, check: bool = True) -> str:
