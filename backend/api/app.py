@@ -1,4 +1,4 @@
-"""FastAPI application factory, lifespan initialization, CORS, and sanitized error handlers."""
+"""FastAPI application factory: configuration, startup recovery, middleware."""
 
 from __future__ import annotations
 
@@ -7,20 +7,21 @@ import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
 
-from fastapi import FastAPI, Request
-from fastapi.exceptions import RequestValidationError
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from backend.api.checks import RESTART_REASON
+from backend.api.errors import register_exception_handlers
+from backend.api.monitor import start_watchers
 from backend.api.ops_runner import OperationsRunnerProtocol, WorkingOperationsRunner
-from backend.api.routes import AppState, ForbiddenRoleError, build_api_router
+from backend.api.rounds import note_restart
+from backend.api.routes import build_api_router
+from backend.api.security import ProtectionMiddleware
+from backend.api.settings import ApiSettings, logger
+from backend.api.state import AppState
 from backend.contracts import (
     CONTRACT_SCHEMA_VERSION,
-    ApiErrorDetail,
-    ApiErrorResponse,
     CatalogConfig,
     InventoryConfig,
     WeightsConfig,
@@ -28,12 +29,7 @@ from backend.contracts import (
     load_inventory_config,
     load_weights_config,
 )
-from backend.snapshots import (
-    Database,
-    ImmutableRecordError,
-    ManualFactsService,
-    RecordNotFoundError,
-)
+from backend.snapshots import Database, ManualFactsService
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -56,109 +52,17 @@ def _resolve_db_path(db_path: str | Path | None) -> Path:
     return Path(tempfile.gettempdir()) / "attack-paths" / "attack_paths.sqlite3"
 
 
-def _sanitize_validation_reason(err: dict[str, Any]) -> str:
-    err_type = str(err.get("type", ""))
-    if err_type == "extra_forbidden":
-        return "Лишнее незаявленное поле запрещено схемой"
-    if err_type == "missing":
-        return "Обязательное поле отсутствует"
-    if err_type == "json_invalid":
-        return "Некорректный формат JSON в теле запроса"
-    if err_type == "value_error":
-        raw_msg = str(err.get("msg", "Некорректное значение"))
-        return raw_msg.removeprefix("Value error, ").strip() or "Некорректное значение поля"
-    if err_type in ("string_too_short", "string_too_long"):
-        return "Длина строкового поля не соответствует ограничениям схемы"
-    if err_type in ("int_parsing", "int_type", "float_parsing", "bool_parsing"):
-        return "Некорректный тип значения поля"
-    if err_type in ("literal_error", "enum"):
-        return "Значение поля не входит в допустимый перечень"
-    return "Поле не прошло проверку схемы контракта"
-
-
-def _register_exception_handlers(app: FastAPI) -> None:
-    @app.exception_handler(RequestValidationError)
-    async def _handle_validation_error(
-        _request: Request,
-        exc: RequestValidationError,
-    ) -> JSONResponse:
-        details: list[ApiErrorDetail] = []
-        for err in exc.errors():
-            loc_parts = [str(part) for part in err.get("loc", ()) if part != "body"]
-            field = ".".join(loc_parts) if loc_parts else None
-            details.append(
-                ApiErrorDetail(
-                    field=field,
-                    reason=_sanitize_validation_reason(dict(err)),
-                )
-            )
-        payload = ApiErrorResponse(
-            error_code="validation_error",
-            message="Ошибка валидации входных данных",
-            details=details,
-        )
-        return JSONResponse(status_code=422, content=payload.model_dump(mode="json"))
-
-    @app.exception_handler(ForbiddenRoleError)
-    async def _handle_forbidden(
-        _request: Request,
-        exc: ForbiddenRoleError,
-    ) -> JSONResponse:
-        payload = ApiErrorResponse(
-            error_code="forbidden",
-            message=str(exc) or "Недостаточно прав для выполнения операции",
-            details=[ApiErrorDetail(field="X-Role", reason=str(exc))],
-        )
-        return JSONResponse(status_code=403, content=payload.model_dump(mode="json"))
-
-    @app.exception_handler(RecordNotFoundError)
-    async def _handle_not_found(
-        _request: Request,
-        exc: RecordNotFoundError,
-    ) -> JSONResponse:
-        payload = ApiErrorResponse(
-            error_code="not_found",
-            message=str(exc) or "Запрошенный ресурс не найден",
-            details=[ApiErrorDetail(field=None, reason=str(exc))],
-        )
-        return JSONResponse(status_code=404, content=payload.model_dump(mode="json"))
-
-    @app.exception_handler(ImmutableRecordError)
-    async def _handle_conflict(
-        _request: Request,
-        exc: ImmutableRecordError,
-    ) -> JSONResponse:
-        payload = ApiErrorResponse(
-            error_code="conflict",
-            message=str(exc) or "Конфликт состояния или версии записи",
-            details=[ApiErrorDetail(field=None, reason=str(exc))],
-        )
-        return JSONResponse(status_code=409, content=payload.model_dump(mode="json"))
-
-    @app.exception_handler(ValueError)
-    async def _handle_value_error(
-        _request: Request,
-        exc: ValueError,
-    ) -> JSONResponse:
-        payload = ApiErrorResponse(
-            error_code="invalid_request",
-            message=str(exc) or "Некорректный запрос",
-            details=[ApiErrorDetail(field=None, reason=str(exc))],
-        )
-        return JSONResponse(status_code=400, content=payload.model_dump(mode="json"))
-
-    @app.exception_handler(StarletteHTTPException)
-    async def _handle_http_exception(
-        _request: Request,
-        exc: StarletteHTTPException,
-    ) -> JSONResponse:
-        reason = str(exc.detail) if exc.detail else "Ошибка HTTP-запроса"
-        payload = ApiErrorResponse(
-            error_code=f"http_{exc.status_code}",
-            message=reason,
-            details=[ApiErrorDetail(field=None, reason=reason)],
-        )
-        return JSONResponse(status_code=exc.status_code, content=payload.model_dump(mode="json"))
+def _warn_about_access(ctx: AppState) -> None:
+    """Say once at startup which protections are off; values never reach the log."""
+    tokens = ctx.settings.agent_tokens
+    if tokens is None:
+        logger.warning("AGENT_TOKENS is not set: agent reports are accepted without a token")
+    else:
+        missing = sorted({n.id for n in ctx.inventory.nodes} - set(tokens))
+        if missing:
+            logger.warning("No agent token for nodes: %s, they will be refused", ", ".join(missing))
+    if not ctx.gate.required:
+        logger.warning("OPERATOR_CODE is not set: the operator role is not protected")
 
 
 def create_app(
@@ -169,13 +73,17 @@ def create_app(
     inventory: InventoryConfig | None = None,
     weights: WeightsConfig | None = None,
     catalog: CatalogConfig | None = None,
+    settings: ApiSettings | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application with SQLite persistence and /api/v1 routes."""
     cfg_dir = _resolve_config_dir(config_dir)
     loaded_inventory = inventory or load_inventory_config(cfg_dir / "inventory.yaml")
     loaded_weights = weights or load_weights_config(cfg_dir / "weights.yaml")
     loaded_catalog = catalog or load_catalog_config(cfg_dir / "catalog.yaml")
-    db = Database(_resolve_db_path(db_path))
+    loaded_settings = settings or ApiSettings.from_env()
+    db = Database(
+        _resolve_db_path(db_path), reports_keep_per_node=loaded_settings.agent_reports_keep
+    )
     runner = ops_runner or WorkingOperationsRunner()
 
     @asynccontextmanager
@@ -183,9 +91,19 @@ def create_app(
         ctx: AppState = fastapi_app.state.ctx
         ctx.db.init_schema()
         ManualFactsService.seed_baseline_facts(ctx.db, ctx.inventory)
+        interrupted = ctx.db.fail_unfinished_checks(RESTART_REASON)
+        if interrupted:
+            logger.warning("Checks interrupted by restart: %d", len(interrupted))
+        note_restart(ctx)
+        _warn_about_access(ctx)
+        watchers = start_watchers(ctx)
         try:
             yield
         finally:
+            ctx.stopping.set()
+            ctx.notify_report()
+            for watcher in watchers:
+                watcher.join(timeout=5)
             ctx.executor.shutdown(wait=True)
 
     fastapi_app = FastAPI(
@@ -193,6 +111,8 @@ def create_app(
         version=CONTRACT_SCHEMA_VERSION,
         description="Версионированный сервис учебного стенда «Пути атаки в сети» (SPEC v1.0).",
         lifespan=lifespan,
+        docs_url=None,  # Swagger UI loads scripts from a CDN, the lab works offline
+        redoc_url=None,
     )
 
     fastapi_app.state.ctx = AppState(
@@ -201,17 +121,22 @@ def create_app(
         catalog=loaded_catalog,
         db=db,
         ops_runner=runner,
+        settings=loaded_settings,
     )
 
     fastapi_app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        ProtectionMiddleware, max_body_bytes=loaded_settings.max_body_bytes
     )
+    if loaded_settings.cors_origins:
+        fastapi_app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(loaded_settings.cors_origins),
+            allow_credentials=False,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Content-Type", "X-Role", "X-Operator-Code"],
+        )
 
-    _register_exception_handlers(fastapi_app)
+    register_exception_handlers(fastapi_app)
     fastapi_app.include_router(build_api_router())
     return fastapi_app
 

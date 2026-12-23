@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
 
 from backend.contracts import (
@@ -31,7 +31,6 @@ from backend.snapshots.facts import (
     ensure_utc,
     evaluate_manual_fact_status,
 )
-
 
 # Agents share the host clock. A larger gap between "collected" and "received" means the agent
 # clock cannot be trusted, and freshness falls back to server-side reception times.
@@ -69,6 +68,52 @@ def nodes_with_fresh_reports(
             fresh.add(head.node_id)
         seen.add(head.node_id)
     return fresh
+
+
+def observe_coverage(
+    inventory: InventoryConfig,
+    reports: Mapping[str, AgentReportHead] | Mapping[str, StoredAgentReport],
+    *,
+    now: datetime,
+    answered: Collection[str] | None = None,
+) -> list[NodeCoverage]:
+    """Freshness of every inventory node; `answered` limits fresh nodes for a waiting check."""
+    coverage: list[NodeCoverage] = []
+    for node in inventory.nodes:
+        head = reports.get(node.id)
+        if head is None:
+            coverage.append(NodeCoverage(node_id=node.id, status=NodeCoverageStatus.MISSING))
+            continue
+        age_seconds = max(0.0, (now - head.received_at).total_seconds())
+        is_stale = age_seconds > inventory.timing.stale_after_sec or (
+            answered is not None and node.id not in answered
+        )
+        coverage.append(
+            NodeCoverage(
+                node_id=node.id,
+                status=NodeCoverageStatus.STALE if is_stale else NodeCoverageStatus.FRESH,
+                last_report_at=head.received_at,
+                age_seconds=round(age_seconds, 3),
+                mgmt_isolation_ok=head.mgmt_isolation_ok,
+            )
+        )
+    return coverage
+
+
+def _missing_reason(coverage: NodeCoverage, stale_after_sec: int) -> str | None:
+    if coverage.status == NodeCoverageStatus.FRESH:
+        return None
+    if coverage.age_seconds is None:
+        return f"Узел {coverage.node_id} не прислал ни одного отчёта"
+    if coverage.age_seconds > stale_after_sec:
+        return (
+            f"Данные узла {coverage.node_id} устарели "
+            f"({coverage.age_seconds:.1f}с > {stale_after_sec}с)"
+        )
+    return (
+        f"Узел {coverage.node_id} не прислал новый отчёт за время проверки: "
+        "его данные собраны до её начала"
+    )
 
 
 def build_probe_targets(
@@ -110,7 +155,9 @@ def _drop_unknown_places(
                 for svc in report.listening_services
             ],
             "peer_reachability": [
-                p for p in report.peer_reachability if p.target_node in node_ids and p.network in nets
+                p
+                for p in report.peer_reachability
+                if p.target_node in node_ids and p.network in nets
             ],
         }
     )
@@ -187,8 +234,6 @@ class SnapshotService:
         ts_started = ensure_utc(started_at) if started_at is not None else ts_now
         ts_completed = ts_now if ts_now >= ts_started else ts_started
 
-        stale_after_sec = inventory.timing.stale_after_sec
-
         with db.connect():
             latest_reports = db.get_latest_agent_reports()
             manual_facts_version = db.get_manual_facts_version()
@@ -202,54 +247,26 @@ class SnapshotService:
                 else None
             )
 
-        node_coverage: list[NodeCoverage] = []
-        missing_reasons: list[str] = []
+        node_coverage = observe_coverage(
+            inventory, latest_reports, now=ts_now, answered=answered
+        )
+        missing_reasons = [
+            reason
+            for nc in node_coverage
+            if (reason := _missing_reason(nc, inventory.timing.stale_after_sec)) is not None
+        ]
+        node_map = inventory.node_map()
         auto_facts: list[Fact] = []
-
-        for node in inventory.nodes:
-            stored = latest_reports.get(node.id)
-            if stored is None:
-                node_coverage.append(
-                    NodeCoverage(
-                        node_id=node.id,
-                        status=NodeCoverageStatus.MISSING,
-                        last_report_at=None,
-                        age_seconds=None,
-                        mgmt_isolation_ok=True,
+        for nc in node_coverage:
+            stored = latest_reports.get(nc.node_id)
+            if stored is not None:
+                auto_facts.extend(
+                    _agent_report_to_facts(
+                        stored.report,
+                        fresh=nc.status == NodeCoverageStatus.FRESH,
+                        expected_accounts=node_map[nc.node_id].expected_accounts,
                     )
                 )
-                missing_reasons.append(f"Узел {node.id} не прислал ни одного отчёта")
-                continue
-
-            age_seconds = max(0.0, (ts_now - stored.received_at).total_seconds())
-            too_old = age_seconds > stale_after_sec
-            no_answer = answered is not None and node.id not in answered
-            is_stale = too_old or no_answer
-            node_coverage.append(
-                NodeCoverage(
-                    node_id=node.id,
-                    status=NodeCoverageStatus.STALE if is_stale else NodeCoverageStatus.FRESH,
-                    last_report_at=stored.received_at,
-                    age_seconds=round(age_seconds, 3),
-                    mgmt_isolation_ok=stored.mgmt_isolation_ok,
-                )
-            )
-            if too_old:
-                missing_reasons.append(
-                    f"Данные узла {node.id} устарели ({age_seconds:.1f}с > {stale_after_sec}с)"
-                )
-            elif no_answer:
-                missing_reasons.append(
-                    f"Узел {node.id} не прислал новый отчёт за время проверки: "
-                    "его данные собраны до её начала"
-                )
-            auto_facts.extend(
-                _agent_report_to_facts(
-                    stored.report,
-                    fresh=not is_stale,
-                    expected_accounts=node.expected_accounts,
-                )
-            )
 
         fresh_nodes = [nc for nc in node_coverage if nc.status == NodeCoverageStatus.FRESH]
         if any(nc.status == NodeCoverageStatus.MISSING for nc in node_coverage):
@@ -314,4 +331,4 @@ class SnapshotService:
             )
 
 
-__all__ = ["SnapshotService", "build_probe_targets", "nodes_with_fresh_reports"]
+__all__ = ["SnapshotService", "build_probe_targets", "nodes_with_fresh_reports", "observe_coverage"]

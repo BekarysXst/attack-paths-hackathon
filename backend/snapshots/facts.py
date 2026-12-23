@@ -455,7 +455,9 @@ def _find_conflict_for_manual_fact(
                 )
 
         if target_node and (target_svc == "ssh" or port == 22):
-            auth_method = str(mf.attributes.get("auth_method", "")).strip().lower()
+            auth_method = str(
+                mf.attributes.get("cred_kind") or mf.attributes.get("auth_method") or ""
+            ).lower()
             for af in ssh_by_node.get(target_node, ()):
                 if af.attributes.get("sshd_running") is False:
                     return (
@@ -470,7 +472,7 @@ def _find_conflict_for_manual_fact(
                     return (
                         af,
                         target_node,
-                        f"Ручной факт stored_credential (auth_method=password) на {target_node} "
+                        f"Ручной факт stored_credential (вход по паролю) на {target_node} "
                         "опровергнут отчётом password_authentication=False",
                     )
                 if pwd_auth is False and pub_auth is False:

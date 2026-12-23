@@ -105,12 +105,12 @@ def _group_reachability(
     for (target, port, network, state), members in sorted(groups.items()):
         members.sort(key=lambda item: item[1].node_id)
         kinds = {kind for kind, _ in members}
-        kind: ChangeKind = kinds.pop() if len(kinds) == 1 else "changed"
+        merged: ChangeKind = kinds.pop() if len(kinds) == 1 else "changed"
         sources = ", ".join(dict.fromkeys(f.node_id for _, f in members))
         first = members[0][1]
         changes.append(
             RoundChange(
-                kind=kind,
+                kind=merged,
                 node_id=target or first.node_id,
                 fact_type=FactType.NETWORK_REACHABILITY,
                 fact_id=first.id,

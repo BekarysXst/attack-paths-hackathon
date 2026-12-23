@@ -22,6 +22,7 @@ from backend.snapshots.service import (
     SnapshotService,
     build_probe_targets,
     nodes_with_fresh_reports,
+    observe_coverage,
 )
 
 __all__ = [
@@ -42,4 +43,5 @@ __all__ = [
     "diff_facts",
     "facts_fingerprint",
     "nodes_with_fresh_reports",
+    "observe_coverage",
 ]

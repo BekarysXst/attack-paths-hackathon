@@ -137,7 +137,7 @@ def test_init_schema_idempotent_and_enables_wal_pragmas(tmp_path: Path) -> None:
     # Second call must be idempotent
     db.init_schema()
 
-    assert db.get_applied_migrations() == [1]
+    assert db.get_applied_migrations() == [1, 2]
 
     with db.connect() as conn:
         journal_mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
