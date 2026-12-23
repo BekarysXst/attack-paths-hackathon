@@ -131,6 +131,9 @@ working_operations:
     description: "Веб-сервис возвращает корректный ответ на контрольный запрос к учебным данным"
     endpoint: "http://172.28.0.12:8080/healthz"
     depends_on_nodes: ["web", "app", "db"]
+    required_flows:
+      - { from_node: "web", to_node: "app", port: 8000 }
+      - { from_node: "app", to_node: "db", port: 5432 }
     timeout_sec: 10
     recovery_hint: "Проверьте, что веб-сервис на web (порт 8080), API приложения на app (порт 8000) и доступ app -> db:5432 не заблокированы."
   - id: "backup_verify"
@@ -140,6 +143,8 @@ working_operations:
     description: "Резервное копирование создаёт проверяемую копию контрольного набора и подтверждает её содержимое в отдельной временной области"
     endpoint: "http://172.28.0.15:9090/backup/verify"
     depends_on_nodes: ["bak", "db"]
+    required_flows:
+      - { from_node: "bak", to_node: "db", port: 5432 }
     timeout_sec: 15
     recovery_hint: "Проверьте доступность службы резервного копирования на bak и сетевой доступ bak -> db:5432 в сети core."
 

@@ -32,9 +32,13 @@ class SshdEffectiveConfigReport(StrictModel):
 
     running: bool
     ports: list[int] = Field(default_factory=list)
-    password_authentication: bool = False
-    permit_root_login: str = "no"
-    pubkey_authentication: bool = True
+    config_known: bool = Field(
+        default=True,
+        description="False, если `sshd -T` не выполнился: значения ниже неизвестны (None)",
+    )
+    password_authentication: bool | None = None
+    permit_root_login: str | None = None
+    pubkey_authentication: bool | None = None
 
 
 class AuthorizedKeyReport(StrictModel):
@@ -51,6 +55,10 @@ class AuthorizedKeyReport(StrictModel):
         default_factory=list,
         description="Опции from= из authorized_keys, ограничивающие область доверия",
     )
+    target_is_admin: bool = Field(
+        default=False,
+        description="Учётная запись имеет права администратора (uid 0 либо группа sudo/wheel)",
+    )
     source_path: str = Field(
         default="/home/ops/.ssh/authorized_keys",
         max_length=256,
@@ -58,11 +66,32 @@ class AuthorizedKeyReport(StrictModel):
 
 
 class PublicKeyIdentityReport(StrictModel):
-    """Public key identifier present on a node (read from *.pub only, never private keys)."""
+    """Key pair present on a node, reported as a SHA256 fingerprint only.
+
+    `origin="lab_label"` — учебная метка /etc/lab-keys/*.pub. `origin="ssh_dir"` — файл ключа в
+    ~/.ssh учебной учётной записи; содержимое закрытого ключа узел не покидает.
+    """
 
     user: str = Field(min_length=1, max_length=64)
     key_id: str = Field(min_length=1, max_length=128)
     key_comment: str | None = Field(default=None, max_length=128)
+    requires_admin: bool = Field(
+        default=False,
+        description="Ключ доступен только администратору узла (например, лежит в /root/.ssh)",
+    )
+    origin: Literal["lab_label", "ssh_dir"] = "lab_label"
+
+
+class LocalAccountReport(StrictModel):
+    """Local login account observed on a node; never contains password data or hashes."""
+
+    user: str = Field(min_length=1, max_length=64)
+    is_admin: bool = False
+    login_shell: bool = True
+    pwd_login: Literal["enabled", "locked", "unknown"] = Field(
+        default="unknown",
+        description="Состояние из `passwd -S` (P/L/NP), без чтения /etc/shadow",
+    )
 
 
 class PeerReachabilityReport(StrictModel):
@@ -86,6 +115,7 @@ class AgentNodeReport(StrictModel):
     sshd_config: SshdEffectiveConfigReport | None = None
     authorized_keys: list[AuthorizedKeyReport] = Field(default_factory=list)
     public_key_identities: list[PublicKeyIdentityReport] = Field(default_factory=list)
+    local_accounts: list[LocalAccountReport] = Field(default_factory=list)
     peer_reachability: list[PeerReachabilityReport] = Field(default_factory=list)
     mgmt_isolation_ok: bool = True
     mgmt_isolation_notes: str | None = Field(default=None, max_length=256)

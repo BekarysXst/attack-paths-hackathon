@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 API_VERSION = "v1"
 API_PREFIX = "/api/v1"
-CONTRACT_SCHEMA_VERSION = "1.0.0"
+CONTRACT_SCHEMA_VERSION = "1.1.0"
 
 # Forbidden field names in any manual fact or API payload (SPEC 2.1, 4, T19).
 FORBIDDEN_SECRET_KEYS: frozenset[str] = frozenset(
@@ -127,6 +127,7 @@ class FactType(StrEnum):
     NETWORK_REACHABILITY = "network_reachability"
     SSH_KEY_TRUST = "ssh_key_trust"
     SSH_KEY_IDENTITY = "ssh_key_identity"
+    LOCAL_ACCOUNT = "local_account"
     PASSWORD_REUSE = "password_reuse"
     STORED_CREDENTIAL = "stored_credential"
     SIMULATED_VULN = "simulated_vuln"
@@ -148,6 +149,7 @@ AUTO_ONLY_FACT_TYPES: frozenset[FactType] = frozenset(
         FactType.NETWORK_REACHABILITY,
         FactType.SSH_KEY_TRUST,
         FactType.SSH_KEY_IDENTITY,
+        FactType.LOCAL_ACCOUNT,
         FactType.MGMT_ISOLATION,
     }
 )
@@ -200,6 +202,7 @@ class OverallVerdict(StrEnum):
     PLAN_REJECTED_OPS_FAILED = "plan_rejected_ops_failed"
     INCOMPLETE_CHECK = "incomplete_check"
     MGMT_ISOLATION_VIOLATED = "mgmt_isolation_violated"
+    BASELINE_OPS_FAILED = "baseline_ops_failed"
 
 
 class PlanOptimalityStatus(StrEnum):
@@ -207,6 +210,7 @@ class PlanOptimalityStatus(StrEnum):
     FEASIBLE_UNPROVEN = "feasible_unproven"
     INFEASIBLE_CONFLICT = "infeasible_conflict"
     SEARCH_INCOMPLETE = "search_incomplete"
+    DATA_INCOMPLETE = "data_incomplete"
 
 
 class RoundStatus(StrEnum):
@@ -214,6 +218,7 @@ class RoundStatus(StrEnum):
     AWAITING_RENDER = "awaiting_render"
     COMPLETED_WITHIN_LIMIT = "completed_within_limit"
     COMPLETED_OVER_LIMIT = "completed_over_limit"
+    CANCELLED = "cancelled"
     FAILED = "failed"
 
 

@@ -20,6 +20,7 @@ from backend.contracts.api import (
     PlanPreviewResponse,
     RoundShownRequest,
     RoundStartRequest,
+    RoundStopRequest,
     SnapshotListResponse,
 )
 from backend.contracts.common import API_PREFIX, CONTRACT_SCHEMA_VERSION, ApiErrorResponse
@@ -130,6 +131,14 @@ def build_contract_app() -> FastAPI:
         responses=err_responses,
     )
     def mark_round_shown(round_id: str, body: RoundShownRequest) -> Any:  # pragma: no cover
+        raise NotImplementedError
+
+    @app.post(
+        f"{API_PREFIX}/rounds/{{round_id}}/stop",
+        response_model=JuryRound,
+        responses=err_responses,
+    )
+    def stop_round(round_id: str, body: RoundStopRequest) -> Any:  # pragma: no cover
         raise NotImplementedError
 
     @app.post(

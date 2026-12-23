@@ -109,6 +109,17 @@ class ActionCostItem(StrictModel):
     )
     from_node: str
     to_node: str
+    network: str | None = None
+    port: int | None = None
+    carried_kind: Literal["ssh_key", "password", "stored_credential"] | None = Field(
+        default=None, description="Вид переносимого доступа, если шаг его использует"
+    )
+    carried_id: str | None = Field(
+        default=None, description="Отпечаток ключа или учебная метка, без секрета"
+    )
+    carried_from_node: str | None = Field(
+        default=None, description="Узел, на котором этот доступ был получен"
+    )
 
 
 class ConditionItem(StrictModel):
@@ -219,6 +230,10 @@ class RemediationPlan(StrictModel):
     optimality_label: str
     proof_table: list[RejectedSubsetCheck] = Field(default_factory=list)
     conflict_explanation: str | None = None
+    checked_subsets_count: int = Field(
+        default=0, ge=0, description="Сколько наборов мер реально проверено на модели"
+    )
+    proof_table_truncated: bool = False
     stale: bool = False
     stale_reason: str | None = None
     auto_remediate: Literal[False] = False
@@ -271,6 +286,30 @@ class ReportSummary(StrictModel):
     last_complete_at: datetime | None = None
 
 
+class SuggestedFact(StrictModel):
+    """Prefilled manual fact the operator may confirm in one click (never auto-applied)."""
+
+    fact_type: FactType
+    node_id: str
+    target_node_id: str | None = None
+    subject: str
+    rationale: str
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    button_label: str
+
+
+class AttentionItem(StrictModel):
+    """Automatically observed oddity that needs a human answer to become a path or not."""
+
+    id: str
+    kind: Literal["new_account", "unknown_key_owner", "unknown_sshd_config"]
+    node_id: str
+    title: str
+    details: str
+    fact_ids: list[str] = Field(default_factory=list)
+    suggested_facts: list[SuggestedFact] = Field(default_factory=list)
+
+
 class Report(StrictModel):
     """Full report rendered on the main UI screen for a snapshot."""
 
@@ -282,6 +321,7 @@ class Report(StrictModel):
     recommended_plan: RemediationPlan | None = None
     catalog_measures: list[RemediationMeasureSpec] = Field(default_factory=list)
     working_operations: list[OperationCheckResult] = Field(default_factory=list)
+    attention_items: list[AttentionItem] = Field(default_factory=list)
     graph: ReportGraph
 
 
@@ -296,6 +336,8 @@ class CheckRun(StrictModel):
     completed_at: datetime | None = None
     duration_ms: int | None = None
     snapshot_id: str | None = None
+    phase: Literal["waiting_reports", "operations", "model", "done"] | None = None
+    waiting_for_nodes: list[str] = Field(default_factory=list)
     working_operations: list[OperationCheckResult] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
     outcome: OverallVerdict | None = None
@@ -332,6 +374,17 @@ class RoundEvent(StrictModel):
     snapshot_id: str | None = None
 
 
+class RoundChange(StrictModel):
+    """Fact-level difference between the round baseline and the latest observation."""
+
+    kind: Literal["added", "removed", "changed"]
+    node_id: str
+    fact_type: FactType
+    fact_id: str
+    subject: str
+    source: FactSource
+
+
 class JuryRound(StrictModel):
     """Jury live round record with server-computed duration & verdict (SPEC 8, T17, T18)."""
 
@@ -347,7 +400,13 @@ class JuryRound(StrictModel):
     limit_ms: int = 120000
     within_limit: bool | None = None
     new_path_ids: list[str] = Field(default_factory=list)
+    new_conditional_path_ids: list[str] = Field(default_factory=list)
     changed_fact_ids: list[str] = Field(default_factory=list)
+    changes: list[RoundChange] = Field(default_factory=list)
+    elapsed_ms: int | None = Field(
+        default=None, description="Прошло от старта по часам сервера на момент ответа"
+    )
+    stop_reason: str | None = None
     data_sources: list[FactSource] = Field(default_factory=list)
     manual_actions: list[str] = Field(default_factory=list)
     events: list[RoundEvent] = Field(default_factory=list)

@@ -74,6 +74,10 @@ class NodeSpec(StrictModel):
     addresses: dict[str, str]
     is_start: bool = False
     is_critical_target: bool = False
+    expected_accounts: list[str] = Field(
+        default_factory=lambda: ["root", "ops"],
+        description="Штатные учётные записи узла; остальные показываются как новые",
+    )
 
 
 class GoalSpec(StrictModel):
@@ -85,6 +89,14 @@ class GoalSpec(StrictModel):
     is_default: bool = False
 
 
+class RequiredFlowSpec(StrictModel):
+    """Network flow a mandatory working operation cannot live without."""
+
+    from_node: str
+    to_node: str
+    port: int = Field(ge=1, le=65535)
+
+
 class WorkingOperationSpec(StrictModel):
     id: str
     name: str
@@ -93,6 +105,7 @@ class WorkingOperationSpec(StrictModel):
     description: str
     endpoint: str
     depends_on_nodes: list[str] = Field(min_length=1)
+    required_flows: list[RequiredFlowSpec] = Field(default_factory=list)
     timeout_sec: int = Field(default=10, ge=1, le=60)
     recovery_hint: str
 
@@ -158,6 +171,11 @@ class InventoryConfig(StrictModel):
                 if dep not in node_ids:
                     raise ValueError(
                         f"Рабочая операция {op.id} зависит от неизвестного узла {dep}"
+                    )
+            for flow in op.required_flows:
+                if flow.from_node not in node_ids or flow.to_node not in node_ids:
+                    raise ValueError(
+                        f"Рабочая операция {op.id}: required_flows ссылается на неизвестный узел"
                     )
         return self
 
@@ -227,6 +245,12 @@ class RemediationMeasureSpec(StrictModel):
     command_template: str
     verification_step: str
     rollback_command: str
+    origin: Literal["catalog", "derived"] = Field(
+        default="catalog",
+        description="catalog — утверждена владельцем; derived — построена по факту снимка",
+    )
+    needs_owner_approval: bool = False
+    addresses_fact_ids: list[str] = Field(default_factory=list)
 
 
 class CatalogConfig(StrictModel):

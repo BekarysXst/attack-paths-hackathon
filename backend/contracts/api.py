@@ -14,6 +14,7 @@ from backend.contracts.common import (
     FactType,
     OperatingMode,
     Role,
+    SnapshotCompleteness,
     StrictModel,
     validate_no_secret_keys_or_values,
 )
@@ -30,10 +31,25 @@ from backend.contracts.domain import (
     ComparisonResult,
     Fact,
     JuryRound,
+    NodeCoverage,
     PlanForecast,
     Report,
     Snapshot,
 )
+
+
+class LiveState(StrictModel):
+    """Current agent freshness and drift versus the latest snapshot (cheap to poll)."""
+
+    server_time: datetime
+    fresh_nodes_count: int = Field(ge=0)
+    expected_nodes_count: int = Field(ge=1)
+    node_coverage: list[NodeCoverage] = Field(default_factory=list)
+    compared_snapshot_id: str | None = None
+    changed_since_snapshot: bool | None = Field(
+        default=None, description="None — сравнивать не с чем"
+    )
+    changes_count: int = Field(default=0, ge=0)
 
 
 class LabSummaryResponse(StrictModel):
@@ -58,6 +74,8 @@ class LabSummaryResponse(StrictModel):
     latest_snapshot_id: str | None = None
     latest_complete_snapshot_id: str | None = None
     active_round_id: str | None = None
+    operator_code_required: bool = False
+    live: LiveState | None = None
 
 
 class CheckCreateRequest(StrictModel):
@@ -174,6 +192,25 @@ class RoundShownRequest(StrictModel):
     new_path_ids: list[str] = Field(min_length=1)
 
 
+class RoundStopRequest(StrictModel):
+    """Request for POST /api/v1/rounds/{id}/stop (cancel a round without a result)."""
+
+    reason: str = Field(min_length=3, max_length=300)
+
+    @model_validator(mode="after")
+    def _validate_sanitized(self) -> RoundStopRequest:
+        validate_no_secret_keys_or_values(self.reason, field_path="reason")
+        return self
+
+
+class ProbeTarget(StrictModel):
+    """Peer port the agent should include in reachability probes."""
+
+    node_id: str
+    port: int = Field(ge=1, le=65535)
+    service: str = Field(min_length=1, max_length=64)
+
+
 class AgentReportAckResponse(StrictModel):
     """Response for POST /api/v1/agent/reports."""
 
@@ -181,10 +218,32 @@ class AgentReportAckResponse(StrictModel):
     node_id: str
     received_at: datetime
     facts_recorded: int
+    probe_targets: list[ProbeTarget] = Field(default_factory=list)
+    report_now: bool = Field(
+        default=False, description="Идёт проверка: агенту стоит прислать отчёт сразу"
+    )
+
+
+class SnapshotListItem(StrictModel):
+    """Snapshot metadata without the heavy facts list."""
+
+    id: str
+    started_at: datetime
+    completed_at: datetime
+    mode: OperatingMode
+    goal_id: str
+    target_node: str
+    completeness: SnapshotCompleteness
+    observed_nodes_count: int
+    expected_nodes_count: int
+    mgmt_isolation_ok: bool
+    manual_facts_version: int
+    facts_count: int = Field(ge=0)
+    found_confirmed_count: int | None = None
 
 
 class SnapshotListResponse(StrictModel):
-    items: list[Snapshot]
+    items: list[SnapshotListItem]
 
 
 __all__ = [
@@ -205,5 +264,6 @@ __all__ = [
     "RoundShownRequest",
     "RoundStartRequest",
     "Snapshot",
+    "SnapshotListItem",
     "SnapshotListResponse",
 ]
