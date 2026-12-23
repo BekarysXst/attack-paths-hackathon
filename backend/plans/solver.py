@@ -1,15 +1,13 @@
-"""Minimal admissible remediation plan solver and full-model forecast simulator (SPEC 6).
+"""Minimal admissible remediation plan and read-only forecast (SPEC 6).
 
-Invariants:
-- Objective: minimize number of admissible administrative changes, then minimize total ops_cost.
-- Operational cost (ops_cost) and path complexity score are strictly separate quantities.
-- Measures breaking mandatory working operations or observability are strictly excluded.
-- Every candidate plan is verified on a full copy of the model (`evaluate_model`),
-  detecting both remaining paths and any newly introduced paths.
-- Optimality label «Минимальный план» is emitted ONLY when exhaustive search over all smaller
-  admissible subsets proved no smaller valid plan exists (with proof_table preserved).
-- Distinguishes `infeasible_conflict` from `search_incomplete` («Поиск не завершён»).
-- `AUTO_REMEDIATE=false`: never executes commands or mutates the lab/snapshot.
+- Objective: fewest changes first, then fewest not-yet-approved ones, then lowest ops_cost.
+- ops_cost of a change and path complexity are different quantities and are never mixed.
+- Measures that break a mandatory operation or observability are never recommended. This is checked
+  twice: by the catalog flags and by the network flows each operation needs.
+- Every plan is verified by the full model on a changed copy of facts, so a bypass that was hidden
+  behind a shorter path is found before anybody touches the stand.
+- «Минимальный план» is claimed only after every smaller admissible set has been rejected.
+- Nothing is executed (`AUTO_REMEDIATE=false`).
 """
 
 from __future__ import annotations
@@ -19,263 +17,90 @@ from collections.abc import Sequence
 from itertools import combinations
 
 from backend.contracts.api import PlanPreviewResponse, RejectedMeasureInfo
-from backend.contracts.common import FactType, PlanOptimalityStatus
+from backend.contracts.common import AccessLevel, PlanOptimalityStatus
 from backend.contracts.config_schemas import (
     CatalogConfig,
     InventoryConfig,
-    MeasureEffectSpec,
     RemediationMeasureSpec,
     WeightsConfig,
 )
 from backend.contracts.domain import (
-    Fact,
     ModelEvaluationResult,
     PlanForecast,
     RejectedSubsetCheck,
     RemediationPlan,
     Snapshot,
 )
+from backend.model.edges import State, build_attack_graph
 from backend.model.engine import evaluate_model
+from backend.model.facts_index import build_index
+from backend.model.provenance import goal_reachable
+from backend.plans.effects import apply_measures_to_facts, broken_operations
+
+_PROOF_ROWS = 64
+_RESIDUAL_SHOWN = 5
 
 
-def _build_key_owner_map(facts: Sequence[Fact]) -> dict[str, set[str]]:
-    """Map node_id -> set of SSH key_ids owned by that node."""
-    owners: dict[str, set[str]] = {}
-    for fact in facts:
-        if fact.fact_type == FactType.SSH_KEY_IDENTITY:
-            kid = str(fact.attributes.get("key_id", "")).strip()
-            if kid:
-                owners.setdefault(fact.node_id, set()).add(kid)
-    return owners
-
-
-def _apply_single_effect(
-    facts: list[Fact],
-    effect: MeasureEffectSpec,
-    key_owners: dict[str, set[str]],
-) -> list[Fact]:
-    """Return a transformed copy of facts after applying one declarative measure effect."""
-    result: list[Fact] = []
-    kind = effect.kind
-
-    for fact in facts:
-        attrs = dict(fact.attributes)
-
-        if kind == "remove_fact_id":
-            if effect.fact_id and fact.id == effect.fact_id:
-                continue
-            result.append(fact)
-
-        elif kind == "block_service_in_network":
-            if (
-                fact.fact_type in (FactType.OPEN_PORT, FactType.SERVICE)
-                and fact.node_id == effect.node_id
-            ):
-                port_match = effect.port is None or attrs.get("port") == effect.port
-                svc_match = (
-                    effect.service is None
-                    or str(attrs.get("service", "")).lower() == effect.service.lower()
-                )
-                if port_match and svc_match:
-                    if effect.network is None:
-                        continue
-                    raw_zones = attrs.get("zones")
-                    if isinstance(raw_zones, list):
-                        remaining = [z for z in raw_zones if str(z) != effect.network]
-                        if not remaining:
-                            continue
-                        attrs["zones"] = remaining
-                        result.append(fact.model_copy(update={"attributes": attrs}))
-                        continue
-                    if attrs.get("zone") == effect.network:
-                        continue
-            if (
-                fact.fact_type == FactType.NETWORK_REACHABILITY
-                and (fact.target_node_id or attrs.get("target_node")) == effect.node_id
-            ):
-                port_match = effect.port is None or attrs.get("port") == effect.port
-                net_match = effect.network is None or attrs.get("network") == effect.network
-                svc_match = (
-                    effect.service is None
-                    or str(attrs.get("service", "")).lower() == effect.service.lower()
-                )
-                if port_match and net_match and (port_match or svc_match):
-                    attrs["reachable"] = False
-                    result.append(fact.model_copy(update={"attributes": attrs}))
-                    continue
-            result.append(fact)
-
-        elif kind == "block_node_network":
-            if (
-                fact.fact_type in (FactType.OPEN_PORT, FactType.SERVICE)
-                and fact.node_id == effect.node_id
-                and effect.network is not None
-            ):
-                raw_zones = attrs.get("zones")
-                if isinstance(raw_zones, list):
-                    remaining = [z for z in raw_zones if str(z) != effect.network]
-                    if not remaining:
-                        continue
-                    attrs["zones"] = remaining
-                    result.append(fact.model_copy(update={"attributes": attrs}))
-                    continue
-                if attrs.get("zone") == effect.network:
-                    continue
-            if (
-                fact.fact_type == FactType.NETWORK_REACHABILITY
-                and effect.network is not None
-                and attrs.get("network") == effect.network
-                and (
-                    fact.node_id == effect.node_id
-                    or (fact.target_node_id or attrs.get("target_node")) == effect.node_id
-                )
-            ):
-                attrs["reachable"] = False
-                result.append(fact.model_copy(update={"attributes": attrs}))
-                continue
-            result.append(fact)
-
-        elif kind == "revoke_ssh_key_trust":
-            if fact.fact_type == FactType.SSH_KEY_TRUST and fact.node_id == effect.node_id:
-                user_match = (
-                    effect.target_user is None
-                    or str(attrs.get("target_user", "")).lower() == effect.target_user.lower()
-                )
-                source_match = True
-                if effect.source_node_id is not None:
-                    owned_keys = key_owners.get(effect.source_node_id, set())
-                    kid = str(attrs.get("key_id", ""))
-                    comment = str(attrs.get("key_comment", "") or "").lower()
-                    source_match = (
-                        kid in owned_keys
-                        or f"key-{effect.source_node_id.lower()}" in comment
-                        or f"-{effect.source_node_id.lower()}" in kid.lower()
-                    )
-                if user_match and source_match:
-                    continue
-            result.append(fact)
-
-        elif kind == "disable_ssh_password_auth":
-            if (
-                fact.fact_type in (FactType.OPEN_PORT, FactType.SERVICE)
-                and fact.node_id == effect.node_id
-                and (
-                    str(attrs.get("service", "")).lower() == "ssh"
-                    or attrs.get("port") == 22
-                )
-            ):
-                attrs["password_authentication"] = False
-                result.append(fact.model_copy(update={"attributes": attrs}))
-                continue
-            result.append(fact)
-
-        elif kind == "remove_simulated_vuln":
-            if fact.fact_type == FactType.SIMULATED_VULN and (
-                effect.node_id is None or fact.node_id == effect.node_id
-            ):
-                scen = str(fact.scenario_name or attrs.get("scenario_name") or "")
-                if effect.scenario_name is None or scen == effect.scenario_name:
-                    continue
-            result.append(fact)
-
-        elif kind == "revoke_stored_credential":
-            if fact.fact_type == FactType.STORED_CREDENTIAL and (
-                effect.node_id is None or fact.node_id == effect.node_id
-            ):
-                cid = str(attrs.get("cred_id", fact.id))
-                if effect.cred_id is None or cid == effect.cred_id:
-                    continue
-            result.append(fact)
-
-        elif kind == "revoke_password_reuse":
-            if fact.fact_type == FactType.PASSWORD_REUSE:
-                gid = str(attrs.get("group_id", fact.id))
-                group_match = effect.group_id is None or gid == effect.group_id
-                node_match = (
-                    effect.node_id is None
-                    or fact.node_id == effect.node_id
-                    or fact.target_node_id == effect.node_id
-                    or (
-                        isinstance(attrs.get("nodes"), list)
-                        and effect.node_id in attrs.get("nodes", [])
-                    )
-                )
-                if group_match and node_match:
-                    continue
-            result.append(fact)
-
-        else:
-            result.append(fact)
-
-    return result
-
-
-def apply_measures_to_facts(
-    facts: Sequence[Fact],
-    measures: Sequence[RemediationMeasureSpec],
-) -> list[Fact]:
-    """Produce a new facts list by applying all effects of the chosen measures in order."""
-    current = [f.model_copy(deep=True) for f in facts]
-    key_owners = _build_key_owner_map(current)
-    for measure in measures:
-        for effect in measure.effects:
-            current = _apply_single_effect(current, effect, key_owners)
-    return current
-
-
-def _evaluate_forecast(
-    *,
+def _evaluate(
     inventory: InventoryConfig,
     weights: WeightsConfig,
     snapshot: Snapshot,
     goal_id: str,
-    baseline_eval: ModelEvaluationResult,
-    measures: Sequence[RemediationMeasureSpec],
-) -> tuple[PlanForecast, ModelEvaluationResult]:
-    """Run the full model on a transformed copy of snapshot facts to verify forecast."""
-    transformed_facts = apply_measures_to_facts(snapshot.facts, measures)
-    sim_eval = evaluate_model(
+    measures: Sequence[RemediationMeasureSpec] = (),
+) -> ModelEvaluationResult:
+    return evaluate_model(
         inventory=inventory,
         weights=weights,
-        facts=transformed_facts,
+        facts=apply_measures_to_facts(snapshot.facts, measures),
         goal_id=goal_id,
         completeness=snapshot.completeness,
         mgmt_isolation_ok=snapshot.mgmt_isolation_ok,
     )
 
-    baseline_ids = {p.id for p in baseline_eval.confirmed_paths}
-    sim_ids = {p.id for p in sim_eval.confirmed_paths}
 
-    eliminated = sorted(baseline_ids - sim_ids)
-    remaining = sorted(baseline_ids & sim_ids)
-    newly_introduced = sorted(sim_ids - baseline_ids)
+def _broken_by(
+    inventory: InventoryConfig, snapshot: Snapshot, measures: Sequence[RemediationMeasureSpec]
+) -> list[str]:
+    """Declared and computed damage to mandatory operations."""
+    declared = {op for m in measures for op in m.breaks_operations}
+    after = apply_measures_to_facts(snapshot.facts, measures)
+    return sorted(declared | set(broken_operations(inventory, snapshot.facts, after)))
 
-    affected_ops = sorted({svc for m in measures for svc in m.affected_services})
-    broken_ops = sorted({op for m in measures for op in m.breaks_operations})
-    breaks_obs = any(m.breaks_observability for m in measures)
 
-    all_eliminated = (
-        sim_eval.found_confirmed_count == 0
-        and sim_eval.found_conditional_count == 0
-        and len(newly_introduced) == 0
-    )
-    ops_safe = len(broken_ops) == 0 and not breaks_obs
-
+def _forecast(
+    *,
+    inventory: InventoryConfig,
+    weights: WeightsConfig,
+    snapshot: Snapshot,
+    goal_id: str,
+    baseline: ModelEvaluationResult,
+    measures: Sequence[RemediationMeasureSpec],
+) -> tuple[PlanForecast, ModelEvaluationResult]:
+    """Run the full model on a changed copy of facts."""
+    after = _evaluate(inventory, weights, snapshot, goal_id, measures)
+    before_ids = {p.id for p in baseline.confirmed_paths}
+    after_ids = {p.id for p in after.confirmed_paths}
+    broken = _broken_by(inventory, snapshot, measures)
+    blind = any(m.breaks_observability for m in measures)
     forecast = PlanForecast(
-        baseline_confirmed_count=baseline_eval.found_confirmed_count,
-        baseline_conditional_count=baseline_eval.found_conditional_count,
-        predicted_confirmed_count=sim_eval.found_confirmed_count,
-        predicted_conditional_count=sim_eval.found_conditional_count,
-        eliminated_path_ids=eliminated,
-        remaining_path_ids=remaining,
-        newly_introduced_path_ids=newly_introduced,
-        affected_operations=affected_ops,
-        breaks_operations=broken_ops,
-        breaks_observability=breaks_obs,
-        all_paths_eliminated=all_eliminated,
-        ops_safe=ops_safe,
+        baseline_confirmed_count=baseline.found_confirmed_count,
+        baseline_conditional_count=baseline.found_conditional_count,
+        predicted_confirmed_count=after.found_confirmed_count,
+        predicted_conditional_count=after.found_conditional_count,
+        eliminated_path_ids=sorted(before_ids - after_ids),
+        remaining_path_ids=sorted(before_ids & after_ids),
+        newly_introduced_path_ids=sorted(after_ids - before_ids),
+        affected_operations=sorted({s for m in measures for s in m.affected_services}),
+        breaks_operations=broken,
+        breaks_observability=blind,
+        all_paths_eliminated=(
+            after.found_confirmed_count == 0
+            and after.found_conditional_count == 0
+            and after.complete_search
+        ),
+        ops_safe=not broken and not blind,
     )
-    return forecast, sim_eval
+    return forecast, after
 
 
 def _stable_plan_id(snapshot_id: str, goal_id: str, measure_ids: Sequence[str]) -> str:
@@ -320,62 +145,44 @@ def preview_remediation_plan(
     goal_id: str | None = None,
     latest_snapshot_id: str | None = None,
     current_manual_facts_version: int | None = None,
+    extra_measures: Sequence[RemediationMeasureSpec] = (),
 ) -> PlanPreviewResponse:
     """Compute a read-only forecast for operator-selected measures (SPEC 6, T10, T16)."""
-    effective_goal = goal_id or snapshot.goal_id
-    measure_map = catalog.measure_map()
+    goal = goal_id or snapshot.goal_id
+    known = {m.id: m for m in (*catalog.measures, *extra_measures)}
+    selected: list[RemediationMeasureSpec] = []
+    for measure_id in dict.fromkeys(measure_ids):
+        if measure_id not in known:
+            raise ValueError("Указанная мера отсутствует в каталоге стенда")
+        selected.append(known[measure_id])
 
-    selected_measures: list[RemediationMeasureSpec] = []
     rejected: list[RejectedMeasureInfo] = []
-
-    seen: set[str] = set()
-    for mid in measure_ids:
-        if mid in seen:
-            continue
-        seen.add(mid)
-        measure = measure_map.get(mid)
-        if measure is None:
-            raise ValueError(f"Неизвестная мера '{mid}' отсутствует в каталоге")
-        selected_measures.append(measure)
+    for measure in selected:
+        broken = _broken_by(inventory, snapshot, [measure])
         if measure.breaks_observability:
-            rejected.append(
-                RejectedMeasureInfo(
-                    measure_id=measure.id,
-                    reason="Нарушает наблюдаемость стенда (отключает контроль узла)",
-                    breaks_observability=True,
-                )
+            reason = "Нарушает наблюдаемость стенда (отключает контроль узла)"
+        elif broken:
+            reason = "Нарушает обязательные рабочие операции: " + ", ".join(broken)
+        else:
+            continue
+        rejected.append(
+            RejectedMeasureInfo(
+                measure_id=measure.id,
+                reason=reason,
+                breaks_operations=broken,
+                breaks_observability=measure.breaks_observability,
             )
-        elif measure.breaks_operations:
-            rejected.append(
-                RejectedMeasureInfo(
-                    measure_id=measure.id,
-                    reason=(
-                        "Нарушает обязательные рабочие операции: "
-                        + ", ".join(measure.breaks_operations)
-                    ),
-                    breaks_operations=list(measure.breaks_operations),
-                )
-            )
+        )
 
-    baseline_eval = evaluate_model(
-        inventory=inventory,
-        weights=weights,
-        facts=snapshot.facts,
-        goal_id=effective_goal,
-        completeness=snapshot.completeness,
-        mgmt_isolation_ok=snapshot.mgmt_isolation_ok,
-    )
-    forecast, _ = _evaluate_forecast(
+    forecast, after = _forecast(
         inventory=inventory,
         weights=weights,
         snapshot=snapshot,
-        goal_id=effective_goal,
-        baseline_eval=baseline_eval,
-        measures=selected_measures,
+        goal_id=goal,
+        baseline=_evaluate(inventory, weights, snapshot, goal),
+        measures=selected,
     )
 
-    stale = False
-    stale_reason: str | None = None
     reasons: list[str] = []
     if latest_snapshot_id is not None and snapshot.id != latest_snapshot_id:
         reasons.append(f"исходный снимок {snapshot.id} заменён на {latest_snapshot_id}")
@@ -387,19 +194,96 @@ def preview_remediation_plan(
             f"версия ручных фактов изменилась "
             f"({snapshot.manual_facts_version} → {current_manual_facts_version})"
         )
-    if reasons:
-        stale = True
-        stale_reason = "Прогноз рассчитан по устаревшим данным: " + "; ".join(reasons)
 
     return PlanPreviewResponse(
         source_snapshot_id=snapshot.id,
-        stale=stale,
-        stale_reason=stale_reason,
-        selected_measure_ids=[m.id for m in selected_measures],
+        stale=bool(reasons),
+        stale_reason=(
+            "Прогноз рассчитан по устаревшим данным: " + "; ".join(reasons) if reasons else None
+        ),
+        selected_measure_ids=[m.id for m in selected],
         forecast=forecast,
         rejected_measures=rejected,
+        residual_paths=[*after.confirmed_paths, *after.conditional_paths][:_RESIDUAL_SHOWN],
         applied_to_lab=False,
     )
+
+
+class _Search:
+    """Exhaustive search over admissible measures in order of set size."""
+
+    def __init__(
+        self,
+        *,
+        inventory: InventoryConfig,
+        weights: WeightsConfig,
+        snapshot: Snapshot,
+        goal_id: str,
+        measures: Sequence[RemediationMeasureSpec],
+        budget: int,
+        max_size: int | None,
+    ) -> None:
+        self.inventory, self.weights = inventory, weights
+        self.snapshot, self.goal_id = snapshot, goal_id
+        self.measures = sorted(measures, key=lambda m: (m.origin != "catalog", m.ops_cost, m.id))
+        self.budget = budget
+        self.max_size = len(measures) if max_size is None else min(max_size, len(measures))
+        self.checked = 0
+        self.hit_limit = False
+        self.rejected: list[RejectedSubsetCheck] = []
+        self.rejected_total = 0
+        goal = inventory.goal_map()[goal_id]
+        self._start: State = (inventory.lab.start.node_id, inventory.lab.start.privilege)
+        self._target = goal.target_node
+        self._need_admin = goal.access_level == AccessLevel.ADMIN
+
+    def closes_everything(self, measures: Sequence[RemediationMeasureSpec]) -> bool:
+        """Yes/no answer that covers confirmed and conditional moves alike."""
+        facts = apply_measures_to_facts(self.snapshot.facts, measures)
+        graph = build_attack_graph(build_index(self.inventory, facts))
+        return not goal_reachable(graph.edges, graph, self._start, self._target, self._need_admin)
+
+    def _reject(self, combo: Sequence[RemediationMeasureSpec], broken: list[str]) -> None:
+        self.rejected_total += 1
+        if len(self.rejected) >= _PROOF_ROWS:
+            return
+        left = _evaluate(self.inventory, self.weights, self.snapshot, self.goal_id, combo)
+        self.rejected.append(
+            RejectedSubsetCheck(
+                measure_ids=[m.id for m in combo],
+                reason="breaks_operation" if broken else "residual_paths",
+                remaining_paths_count=left.found_confirmed_count + left.found_conditional_count,
+                broken_operations=broken,
+            )
+        )
+
+    def run(self) -> list[RemediationMeasureSpec] | None:
+        for size in range(1, self.max_size + 1):
+            best: tuple[tuple[int, int, tuple[str, ...]], list[RemediationMeasureSpec]] | None = (
+                None
+            )
+            for combo in combinations(self.measures, size):
+                if self.checked >= self.budget:
+                    self.hit_limit = True
+                    return best[1] if best else None
+                self.checked += 1
+                if not self.closes_everything(combo):
+                    self._reject(combo, [])
+                    continue
+                broken = _broken_by(self.inventory, self.snapshot, combo) if size > 1 else []
+                if broken:
+                    self._reject(combo, broken)
+                    continue
+                rank = (
+                    sum(m.origin != "catalog" for m in combo),
+                    sum(m.ops_cost for m in combo),
+                    tuple(sorted(m.id for m in combo)),
+                )
+                if best is None or rank < best[0]:
+                    best = (rank, list(combo))
+            if best is not None:
+                return best[1]
+        return None
 
 
 def solve_remediation_plan(
@@ -410,250 +294,158 @@ def solve_remediation_plan(
     snapshot: Snapshot,
     goal_id: str | None = None,
     baseline_eval: ModelEvaluationResult | None = None,
-    max_search_evaluations: int = 512,
+    max_search_evaluations: int = 3000,
     max_subset_size: int | None = None,
+    extra_measures: Sequence[RemediationMeasureSpec] = (),
 ) -> RemediationPlan:
-    """Find the minimal admissible remediation plan with minimality proof table (SPEC 6)."""
-    effective_goal = goal_id or snapshot.goal_id
-    base_eval = baseline_eval or evaluate_model(
-        inventory=inventory,
-        weights=weights,
-        facts=snapshot.facts,
-        goal_id=effective_goal,
-        completeness=snapshot.completeness,
-        mgmt_isolation_ok=snapshot.mgmt_isolation_ok,
-    )
+    """Find the smallest admissible plan; use derived measures only if approved ones fail."""
+    goal = goal_id or snapshot.goal_id
+    base = baseline_eval or _evaluate(inventory, weights, snapshot, goal)
 
-    # Separate admissible measures from inadmissible ones (breaking working ops or observability).
     admissible: list[RemediationMeasureSpec] = []
-    inadmissible: list[RemediationMeasureSpec] = []
-    for measure in catalog.measures:
-        if measure.breaks_observability or measure.breaks_operations:
-            inadmissible.append(measure)
-        else:
+    dangerous: list[tuple[RemediationMeasureSpec, list[str]]] = []
+    proof: list[RejectedSubsetCheck] = []
+    for measure in (*catalog.measures, *extra_measures):
+        broken = _broken_by(inventory, snapshot, [measure])
+        if not broken and not measure.breaks_observability:
             admissible.append(measure)
-
-    proof_table: list[RejectedSubsetCheck] = []
-    for bad in inadmissible:
-        if bad.breaks_observability:
-            proof_table.append(
-                RejectedSubsetCheck(
-                    measure_ids=[bad.id],
-                    reason="breaks_observability",
-                    remaining_paths_count=None,
-                    broken_operations=list(bad.breaks_operations),
-                )
+            continue
+        dangerous.append((measure, broken))
+        proof.append(
+            RejectedSubsetCheck(
+                measure_ids=[measure.id],
+                reason=(
+                    "breaks_observability" if measure.breaks_observability else "breaks_operation"
+                ),
+                broken_operations=broken,
             )
-        else:
-            proof_table.append(
-                RejectedSubsetCheck(
-                    measure_ids=[bad.id],
-                    reason="breaks_operation",
-                    remaining_paths_count=None,
-                    broken_operations=list(bad.breaks_operations),
-                )
-            )
-
-    # Trivial case: already 0 confirmed and 0 conditional paths.
-    if base_eval.found_confirmed_count == 0 and base_eval.found_conditional_count == 0:
-        empty_forecast = PlanForecast(
-            baseline_confirmed_count=0,
-            baseline_conditional_count=0,
-            predicted_confirmed_count=0,
-            predicted_conditional_count=0,
-            all_paths_eliminated=True,
-            ops_safe=True,
-        )
-        return RemediationPlan(
-            id=_stable_plan_id(snapshot.id, effective_goal, []),
-            source_snapshot_id=snapshot.id,
-            source_manual_facts_version=snapshot.manual_facts_version,
-            goal_id=effective_goal,
-            selected_measure_ids=[],
-            measures=[],
-            total_measures_count=0,
-            total_ops_cost=0,
-            forecast=empty_forecast,
-            optimality_status=PlanOptimalityStatus.MINIMAL_PROVEN,
-            optimality_label="Минимальный план",
-            proof_table=proof_table,
-            conflict_explanation=None,
-            stale=False,
-            stale_reason=None,
-            auto_remediate=False,
         )
 
-    limit_k = (
-        min(max_subset_size, len(admissible))
-        if max_subset_size is not None
-        else len(admissible)
-    )
-
-    evaluations = 0
-    hit_limit = False
-    best_cardinality: int | None = None
-    best_solution: (
-        tuple[int, tuple[str, ...], list[RemediationMeasureSpec], PlanForecast] | None
-    ) = None
-
-    # Sort admissible measures deterministically by (ops_cost, id)
-    ordered_admissible = sorted(admissible, key=lambda m: (m.ops_cost, m.id))
-
-    for k in range(1, limit_k + 1):
-        if best_cardinality is not None and k > best_cardinality:
-            break
-
-        level_completed = True
-        for combo in combinations(ordered_admissible, k):
-            if evaluations >= max_search_evaluations:
-                hit_limit = True
-                level_completed = False
-                break
-            evaluations += 1
-
-            forecast, _ = _evaluate_forecast(
-                inventory=inventory,
-                weights=weights,
-                snapshot=snapshot,
-                goal_id=effective_goal,
-                baseline_eval=base_eval,
-                measures=combo,
-            )
-            if forecast.all_paths_eliminated and forecast.ops_safe:
-                total_cost = sum(m.ops_cost for m in combo)
-                ids_tuple = tuple(sorted(m.id for m in combo))
-                if best_cardinality is None:
-                    best_cardinality = k
-                if best_solution is None or (total_cost, ids_tuple) < (
-                    best_solution[0],
-                    best_solution[1],
-                ):
-                    best_solution = (total_cost, ids_tuple, list(combo), forecast)
-            else:
-                # Record proof table entries for rejected subsets smaller than/at search frontier
-                if len(proof_table) < 64:
-                    proof_table.append(
-                        RejectedSubsetCheck(
-                            measure_ids=[m.id for m in combo],
-                            reason="residual_paths",
-                            remaining_paths_count=(
-                                forecast.predicted_confirmed_count
-                                + forecast.predicted_conditional_count
-                            ),
-                            broken_operations=[],
-                        )
-                    )
-
-        if best_solution is not None and not level_completed:
-            # Found a valid solution at cardinality k, but hit evaluation limit before checking
-            # all tie-breaking combinations at cardinality k.
-            break
-
-    if best_solution is not None:
-        total_cost, ids_tuple, chosen_measures, chosen_forecast = best_solution
-        chosen_measures.sort(key=lambda m: m.id)
-        if not hit_limit:
-            status = PlanOptimalityStatus.MINIMAL_PROVEN
-            label = "Минимальный план"
-        else:
-            status = PlanOptimalityStatus.FEASIBLE_UNPROVEN
-            label = "Подходящий план, минимальность не подтверждена"
-
+    def result(
+        status: PlanOptimalityStatus,
+        label: str,
+        chosen: Sequence[RemediationMeasureSpec] = (),
+        *,
+        search: _Search | None = None,
+        explanation: str | None = None,
+    ) -> RemediationPlan:
+        measures = sorted(chosen, key=lambda m: m.id)
+        ids = [m.id for m in measures]
+        forecast, _ = _forecast(
+            inventory=inventory,
+            weights=weights,
+            snapshot=snapshot,
+            goal_id=goal,
+            baseline=base,
+            measures=measures,
+        )
+        rows = [*proof, *(search.rejected if search else [])]
         return RemediationPlan(
-            id=_stable_plan_id(snapshot.id, effective_goal, ids_tuple),
+            id=_stable_plan_id(snapshot.id, goal, ids or [status.value]),
             source_snapshot_id=snapshot.id,
             source_manual_facts_version=snapshot.manual_facts_version,
-            goal_id=effective_goal,
-            selected_measure_ids=list(ids_tuple),
-            measures=chosen_measures,
-            total_measures_count=len(chosen_measures),
-            total_ops_cost=total_cost,
-            forecast=chosen_forecast,
+            goal_id=goal,
+            selected_measure_ids=ids,
+            measures=measures,
+            total_measures_count=len(measures),
+            total_ops_cost=sum(m.ops_cost for m in measures),
+            forecast=forecast,
             optimality_status=status,
             optimality_label=label,
-            proof_table=proof_table,
-            conflict_explanation=None,
-            stale=False,
-            stale_reason=None,
+            proof_table=rows,
+            conflict_explanation=explanation,
+            checked_subsets_count=search.checked if search else 0,
+            proof_table_truncated=bool(search and search.rejected_total > len(search.rejected)),
             auto_remediate=False,
         )
 
-    # No valid solution found: distinguish search limit exceeded vs true infeasibility (SPEC 6.5)
-    no_change_forecast = PlanForecast(
-        baseline_confirmed_count=base_eval.found_confirmed_count,
-        baseline_conditional_count=base_eval.found_conditional_count,
-        predicted_confirmed_count=base_eval.found_confirmed_count,
-        predicted_conditional_count=base_eval.found_conditional_count,
-        eliminated_path_ids=[],
-        remaining_path_ids=[p.id for p in base_eval.confirmed_paths],
-        newly_introduced_path_ids=[],
-        all_paths_eliminated=False,
-        ops_safe=True,
-    )
-
-    if hit_limit:
-        return RemediationPlan(
-            id=_stable_plan_id(snapshot.id, effective_goal, ["SEARCH_INCOMPLETE"]),
-            source_snapshot_id=snapshot.id,
-            source_manual_facts_version=snapshot.manual_facts_version,
-            goal_id=effective_goal,
-            selected_measure_ids=[],
-            measures=[],
-            total_measures_count=0,
-            total_ops_cost=0,
-            forecast=no_change_forecast,
-            optimality_status=PlanOptimalityStatus.SEARCH_INCOMPLETE,
-            optimality_label="Поиск не завершён",
-            proof_table=proof_table,
-            conflict_explanation=(
-                f"Превышен лимит расчёта ({max_search_evaluations} проверок комбинаций). "
-                "Поиск не завершён — утверждать отсутствие допустимого плана нельзя."
-            ),
-            stale=False,
-            stale_reason=None,
-            auto_remediate=False,
+    no_paths = base.found_confirmed_count == 0 and base.found_conditional_count == 0
+    if no_paths and base.complete_search:
+        return result(PlanOptimalityStatus.MINIMAL_PROVEN, "Минимальный план")
+    if no_paths:
+        return result(
+            PlanOptimalityStatus.DATA_INCOMPLETE,
+            "План не рассчитан: не хватает данных",
+            explanation="Снимок неполный, поэтому отсутствие путей не доказано.",
         )
 
-    # True conflict of constraints (T12)
-    conflict_parts: list[str] = []
-    if inadmissible:
-        bad_desc = ", ".join(
-            f"{m.id} ("
-            + (
-                "нарушает наблюдаемость"
-                if m.breaks_observability
-                else "ломает " + "/".join(m.breaks_operations)
+    approved = [m for m in admissible if m.origin == "catalog"]
+    stages = [approved] if len(approved) == len(admissible) else [approved, admissible]
+    search: _Search | None = None
+    for measures in stages:
+        search = _Search(
+            inventory=inventory,
+            weights=weights,
+            snapshot=snapshot,
+            goal_id=goal,
+            measures=measures,
+            budget=max_search_evaluations,
+            max_size=max_subset_size,
+        )
+        # All measures together are the strongest set: if even it fails, no subset can succeed.
+        if max_subset_size is None and not search.closes_everything(measures):
+            continue
+        chosen = search.run()
+        if chosen is None:
+            if search.hit_limit:
+                return result(
+                    PlanOptimalityStatus.SEARCH_INCOMPLETE,
+                    "Поиск не завершён",
+                    search=search,
+                    explanation=(
+                        f"Проверено {search.checked} наборов мер, лимит исчерпан. "
+                        "Утверждать, что допустимого плана нет, нельзя."
+                    ),
+                )
+            continue
+        new = [m.id for m in chosen if m.origin != "catalog"]
+        note = (
+            "Утверждённых мер недостаточно. Добавлены новые меры, их должен согласовать владелец: "
+            + ", ".join(new)
+            if new
+            else None
+        )
+        if not base.complete_search:
+            return result(
+                PlanOptimalityStatus.DATA_INCOMPLETE,
+                "Предварительный план: данные неполные",
+                chosen,
+                search=search,
+                explanation="После полного снимка пересчитайте план: могут найтись другие пути.",
             )
-            + ")"
-            for m in inadmissible
-        )
-        conflict_parts.append(f"Отклонены недопустимые меры: {bad_desc}.")
-    if not admissible:
-        conflict_parts.append(
-            "В каталоге не осталось ни одной допустимой меры, сохраняющей рабочие операции "
-            "и наблюдаемость стенда."
-        )
-    else:
-        conflict_parts.append(
-            "Даже совокупность всех допустимых мер каталога не устраняет все пути до цели "
-            "без нарушения рабочих операций."
+        if search.hit_limit:
+            return result(
+                PlanOptimalityStatus.FEASIBLE_UNPROVEN,
+                "Подходящий план, минимальность не подтверждена",
+                chosen,
+                search=search,
+                explanation=note,
+            )
+        return result(
+            PlanOptimalityStatus.MINIMAL_PROVEN,
+            "Минимальный план",
+            chosen,
+            search=search,
+            explanation=note,
         )
 
-    return RemediationPlan(
-        id=_stable_plan_id(snapshot.id, effective_goal, ["INFEASIBLE"]),
-        source_snapshot_id=snapshot.id,
-        source_manual_facts_version=snapshot.manual_facts_version,
-        goal_id=effective_goal,
-        selected_measure_ids=[],
-        measures=[],
-        total_measures_count=0,
-        total_ops_cost=0,
-        forecast=no_change_forecast,
-        optimality_status=PlanOptimalityStatus.INFEASIBLE_CONFLICT,
-        optimality_label="Допустимого плана нет (конфликт ограничений)",
-        proof_table=proof_table,
-        conflict_explanation=" ".join(conflict_parts),
-        stale=False,
-        stale_reason=None,
-        auto_remediate=False,
+    parts: list[str] = []
+    if dangerous:
+        described = ", ".join(
+            f"{m.id} ("
+            + ("отключает контроль узла" if not ops else "ломает " + "/".join(ops))
+            + ")"
+            for m, ops in dangerous
+        )
+        parts.append(f"Отклонены недопустимые меры: {described}.")
+    parts.append(
+        "Даже все допустимые меры вместе не закрывают все пути без нарушения рабочих операций."
+        if admissible
+        else "Не осталось ни одной меры, которая сохраняет рабочие операции и контроль узлов."
+    )
+    return result(
+        PlanOptimalityStatus.INFEASIBLE_CONFLICT,
+        "Допустимого плана нет (конфликт ограничений)",
+        search=search,
+        explanation=" ".join(parts),
     )

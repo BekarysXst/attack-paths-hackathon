@@ -22,10 +22,9 @@ measures:
       - kind: "block_service_in_network"
         node_id: "app"
         service: "ssh"
-        port: 22
         network: "user"
     command_template: "docker exec lab-app /usr/local/bin/lab-remediate.sh restrict-ssh-user"
-    verification_step: "Убедиться, что в новом снимке порт 22 на app недоступен в сети user, а операция web_health проходит успешно."
+    verification_step: "Убедиться, что в новом снимке SSH на app недоступен в сети user на любом порту, а операция web_health проходит успешно."
     rollback_command: "docker exec lab-app /usr/local/bin/lab-remediate.sh restore-ssh-user"
 
   - id: "M-02"
