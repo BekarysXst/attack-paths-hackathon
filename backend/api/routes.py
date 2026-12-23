@@ -417,10 +417,10 @@ def build_api_router() -> APIRouter:
         state.notify_report()
         track_round_change(state, source=FactSource.AUTO)
         maybe_start_auto_check(state)
-        report_now = report_requested_from(state, body.node_id) or _has_new_probe_targets(
-            state, body, ack.probe_targets
-        )
-        return ack.model_copy(update={"report_now": report_now})
+        # Both are evaluated: one request to report covers new ports and a waiting check.
+        new_ports = _has_new_probe_targets(state, body, ack.probe_targets)
+        wanted = report_requested_from(state, body.node_id)
+        return ack.model_copy(update={"report_now": new_ports or wanted})
 
     return router
 

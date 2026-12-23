@@ -13,8 +13,11 @@ from backend.api.state import AppState
 from backend.contracts import (
     CheckRun,
     CheckStatus,
+    OperationCheckResult,
     OperationStatus,
+    Report,
     RoundStatus,
+    Snapshot,
     utc_now,
 )
 from backend.model import evaluate_model
@@ -37,8 +40,24 @@ def report_requested_from(state: AppState, node_id: str) -> bool:
     return False
 
 
-def _wait_for_reports(state: AppState, check: CheckRun, since: datetime) -> CheckRun:
-    """Block until every node sent data collected after `since`, or the timeout passed."""
+def _has_paths_now(state: AppState, goal_id: str) -> bool:
+    result = evaluate_model(
+        inventory=state.inventory,
+        weights=state.weights,
+        facts=state.live.observe(utc_now()).facts,
+        goal_id=goal_id,
+    )
+    return result.found_confirmed_count > 0
+
+
+def _wait_for_reports(
+    state: AppState, check: CheckRun, since: datetime, *, automatic: bool
+) -> tuple[CheckRun, bool]:
+    """Block until every node sent data collected after `since`, or the timeout passed.
+
+    Returns False as the second value when an automatic check stopped waiting because a path
+    appeared meanwhile: such news must not wait for the remaining nodes.
+    """
     expected = {node.id for node in state.inventory.nodes}
     deadline = time.monotonic() + state.report_wait_sec
     state.waiting_checks[check.id] = since
@@ -57,7 +76,9 @@ def _wait_for_reports(state: AppState, check: CheckRun, since: datetime) -> Chec
                 state.db.update_check(check)
             remaining = deadline - time.monotonic()
             if not waiting_for or remaining <= 0:
-                return check
+                return check, True
+            if automatic and _has_paths_now(state, check.goal_id):
+                return check, False
             if state.stopping.is_set():
                 raise CheckInterruptedError
             with state.reports_arrived:
@@ -65,17 +86,6 @@ def _wait_for_reports(state: AppState, check: CheckRun, since: datetime) -> Chec
                     state.reports_arrived.wait(timeout=min(remaining, 1.0))
     finally:
         state.waiting_checks.pop(check.id, None)
-
-
-def _looks_green(state: AppState, goal_id: str) -> bool:
-    """True when stored facts are fresh and contain no paths."""
-    current = state.live.observe(utc_now())
-    if not current.all_fresh:
-        return False
-    result = evaluate_model(
-        inventory=state.inventory, weights=state.weights, facts=current.facts, goal_id=goal_id
-    )
-    return result.found_confirmed_count == 0 and result.found_conditional_count == 0
 
 
 def _find_newer_completed_check(
@@ -97,79 +107,117 @@ def _elapsed_ms(started_at: datetime, now: datetime) -> int:
     return max(0, int((now - started_at).total_seconds() * 1000))
 
 
+def _publish(
+    state: AppState,
+    check: CheckRun,
+    operations: list[OperationCheckResult],
+    *,
+    since: datetime | None,
+    green_needs_wait: bool,
+) -> tuple[Snapshot, Report] | None:
+    """Save snapshot, report and check result together.
+
+    Returns None without saving when `green_needs_wait` and the result would be green.
+    """
+    now = utc_now()
+    snapshot = SnapshotService.build_snapshot(
+        state.db,
+        state.inventory,
+        state.weights,
+        goal_id=check.goal_id,
+        started_at=check.started_at,
+        now=now,
+        reports_required_since=since,
+    )
+    report = assemble_report(state, snapshot, operations)
+    if green_needs_wait and report.summary.green_allowed:
+        return None
+    completed_at = utc_now()
+    with state.db.transaction():
+        state.db.save_snapshot_with_report(
+            snapshot, report, facts_fingerprint=facts_fingerprint(snapshot.facts)
+        )
+        state.db.update_check(
+            check.model_copy(
+                update={
+                    "status": CheckStatus.COMPLETED,
+                    "phase": "done",
+                    "completed_at": completed_at,
+                    "duration_ms": _elapsed_ms(check.started_at, completed_at),
+                    "snapshot_id": snapshot.id,
+                    "working_operations": report.working_operations,
+                    "outcome": report.summary.verdict,
+                }
+            )
+        )
+    return snapshot, report
+
+
+def _supersede(
+    state: AppState, check: CheckRun, newer: CheckRun, operations: list[OperationCheckResult]
+) -> None:
+    now = utc_now()
+    state.db.update_check(
+        check.model_copy(
+            update={
+                "status": CheckStatus.COMPLETED,
+                "phase": "done",
+                "completed_at": now,
+                "duration_ms": _elapsed_ms(check.started_at, now),
+                "working_operations": operations,
+                "superseded_by_check_id": newer.id,
+                "errors": [
+                    "Опоздавший ответ проверки отклонён: уже завершена более новая "
+                    f"проверка {newer.id}"
+                ],
+            }
+        )
+    )
+
+
 def _run_check(state: AppState, check: CheckRun, my_seq: int, *, automatic: bool) -> None:
+    """Run a check to the end.
+
+    A check started by a person waits for reports collected after its start. An automatic one
+    publishes bad news from stored reports at once, but a green result makes it start over and
+    wait: "no paths" is shown only from data collected after that moment.
+    """
     check = check.model_copy(update={"status": CheckStatus.RUNNING})
     state.db.update_check(check)
+    can_wait = state.report_wait_sec > 0
+    since = check.started_at if can_wait and not automatic else None
+    while True:
+        if since is not None:
+            check, waited = _wait_for_reports(state, check, since, automatic=automatic)
+            since = since if waited else None
+        check = check.model_copy(update={"phase": "operations", "waiting_for_nodes": []})
+        state.db.update_check(check)
+        operations = state.ops_runner.run_all(state.inventory)
 
-    # Bad news is published at once. A green result waits for reports collected after the start.
-    since: datetime | None = None
-    if state.report_wait_sec > 0 and (not automatic or _looks_green(state, check.goal_id)):
-        since = utc_now() if automatic else check.started_at
-        check = _wait_for_reports(state, check, since)
-
-    check = check.model_copy(update={"phase": "operations", "waiting_for_nodes": []})
-    state.db.update_check(check)
-    operations = state.ops_runner.run_all(state.inventory)
-
-    check = check.model_copy(update={"phase": "model"})
-    state.db.update_check(check)
-    with state.check_lock:
-        now = utc_now()
-        newer = _find_newer_completed_check(
-            state,
-            check_id=check.id,
-            goal_id=check.goal_id,
-            started_at=check.started_at,
-            my_seq=my_seq,
-        )
-        if newer is not None:
-            state.db.update_check(
-                check.model_copy(
-                    update={
-                        "status": CheckStatus.COMPLETED,
-                        "phase": "done",
-                        "completed_at": now,
-                        "duration_ms": _elapsed_ms(check.started_at, now),
-                        "working_operations": operations,
-                        "superseded_by_check_id": newer.id,
-                        "errors": [
-                            "Опоздавший ответ проверки отклонён: уже завершена более новая "
-                            f"проверка {newer.id}"
-                        ],
-                    }
-                )
+        check = check.model_copy(update={"phase": "model"})
+        state.db.update_check(check)
+        with state.check_lock:
+            newer = _find_newer_completed_check(
+                state,
+                check_id=check.id,
+                goal_id=check.goal_id,
+                started_at=check.started_at,
+                my_seq=my_seq,
             )
+            if newer is not None:
+                _supersede(state, check, newer, operations)
+                return
+            published = _publish(
+                state,
+                check,
+                operations,
+                since=since,
+                green_needs_wait=can_wait and since is None,
+            )
+        if published is not None:
+            advance_round_with_report(state, *published)
             return
-
-        snapshot = SnapshotService.build_snapshot(
-            state.db,
-            state.inventory,
-            state.weights,
-            goal_id=check.goal_id,
-            started_at=check.started_at,
-            now=now,
-            reports_required_since=since,
-        )
-        report = assemble_report(state, snapshot, operations)
-        completed_at = utc_now()
-        with state.db.transaction():
-            state.db.save_snapshot_with_report(
-                snapshot, report, facts_fingerprint=facts_fingerprint(snapshot.facts)
-            )
-            state.db.update_check(
-                check.model_copy(
-                    update={
-                        "status": CheckStatus.COMPLETED,
-                        "phase": "done",
-                        "completed_at": completed_at,
-                        "duration_ms": _elapsed_ms(check.started_at, completed_at),
-                        "snapshot_id": snapshot.id,
-                        "working_operations": report.working_operations,
-                        "outcome": report.summary.verdict,
-                    }
-                )
-            )
-    advance_round_with_report(state, snapshot, report)
+        since = utc_now()
 
 
 def _check_worker(state: AppState, check_id: str, my_seq: int, automatic: bool) -> None:

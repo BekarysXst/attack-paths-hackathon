@@ -34,6 +34,7 @@ from backend.contracts import (
     utc_now,
 )
 from backend.snapshots import Database, ImmutableRecordError, RecordNotFoundError
+from backend.snapshots.db import DEFAULT_MIGRATIONS_PATH
 
 
 def _make_snapshot(
@@ -484,3 +485,58 @@ def test_concurrent_manual_fact_inserts_preserve_monotonic_versions(tmp_path: Pa
     assert not errors
     assert db.get_manual_facts_version() == 20
     assert len(db.list_manual_facts()) == 20
+
+
+def test_agent_reports_retention_keeps_newest_per_node(tmp_path: Path) -> None:
+    db = Database(tmp_path / "retention.db", reports_keep_per_node=3)
+    db.init_schema()
+    t0 = utc_now()
+    for i in range(10):
+        for node in ("app", "db"):
+            db.save_agent_report(
+                AgentNodeReport(node_id=node, agent_id=f"agent-{node}", reported_at=t0),
+                received_at=t0 + timedelta(seconds=i),
+            )
+    with db.connect() as conn:
+        rows = conn.execute("SELECT node_id, COUNT(*) FROM agent_reports GROUP BY node_id")
+        assert {row[0]: row[1] for row in rows} == {"app": 3, "db": 3}
+    assert db.get_latest_report_heads()["app"].received_at == t0 + timedelta(seconds=9)
+    assert db.get_latest_agent_reports()["db"].received_at == t0 + timedelta(seconds=9)
+
+
+def test_database_of_the_first_release_is_upgraded_with_its_data(tmp_path: Path) -> None:
+    """The stand keeps its volume between versions: old snapshots must appear in the light list."""
+    text = DEFAULT_MIGRATIONS_PATH.read_text(encoding="utf-8")
+    old_migrations = tmp_path / "v1.sql"
+    old_migrations.write_text(text.split("-- @version: 2")[0], encoding="utf-8")
+    old = Database(tmp_path / "old.db", migrations_path=old_migrations)
+    old.init_schema()
+    snapshot = _make_snapshot("snap-old")
+    report = _make_report(snapshot)
+    with old.transaction() as conn:
+        conn.execute(
+            "INSERT INTO snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                snapshot.id,
+                snapshot.started_at.isoformat(),
+                snapshot.completed_at.isoformat(),
+                snapshot.goal_id,
+                snapshot.completeness.value,
+                6,
+                6,
+                0,
+                snapshot.model_dump_json(),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO reports VALUES (?, ?, ?)",
+            (snapshot.id, snapshot.completed_at.isoformat(), report.model_dump_json()),
+        )
+
+    db = Database(tmp_path / "old.db")
+    db.init_schema()
+    assert db.get_applied_migrations() == [1, 2]
+    (item,) = db.list_snapshot_items()
+    assert (item.id, item.found_confirmed_count, item.mgmt_isolation_ok) == ("snap-old", 0, True)
+    assert db.get_snapshot("snap-old") == snapshot
+    assert db.get_latest_snapshot_id(trustworthy_only=True) == "snap-old"
