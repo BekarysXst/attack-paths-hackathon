@@ -1,0 +1,2928 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Тактическая карта сети — Анализ путей атаки</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --bg-deep: #060911;
+    --bg-surface: #0b1120;
+    --bg-glass: rgba(12, 19, 34, 0.82);
+    --bg-glass-strong: rgba(10, 16, 29, 0.94);
+    --bg-card: rgba(18, 28, 48, 0.65);
+    --bg-card-hover: rgba(26, 40, 68, 0.78);
+    --border-subtle: rgba(148, 163, 184, 0.14);
+    --border-active: rgba(34, 211, 238, 0.45);
+    --text-primary: #f1f5f9;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+    --cyan: #22d3ee;
+    --cyan-dim: rgba(34, 211, 238, 0.16);
+    --amber: #f59e0b;
+    --amber-dim: rgba(245, 158, 11, 0.16);
+    --crimson: #f43f5e;
+    --crimson-dim: rgba(244, 63, 94, 0.16);
+    --emerald: #10b981;
+    --emerald-dim: rgba(16, 185, 129, 0.16);
+    --violet: #a855f7;
+    --violet-dim: rgba(168, 85, 247, 0.16);
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --shadow-glow-cyan: 0 0 24px rgba(34, 211, 238, 0.18);
+    --shadow-glow-crimson: 0 0 24px rgba(244, 63, 94, 0.22);
+    --shadow-glow-emerald: 0 0 24px rgba(16, 185, 129, 0.22);
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    height: 100%;
+    background: var(--bg-deep);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Tactical ambient backdrop */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    background:
+      radial-gradient(circle at 18% 20%, rgba(34, 211, 238, 0.07), transparent 42%),
+      radial-gradient(circle at 82% 78%, rgba(244, 63, 94, 0.06), transparent 45%),
+      radial-gradient(circle at 50% 50%, rgba(15, 23, 42, 0.4), transparent 70%);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .app-shell {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    width: 100vw;
+  }
+
+  /* ==================== TOP COMMAND BAR ==================== */
+  .topbar {
+    height: 60px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 0 18px;
+    background: var(--bg-glass-strong);
+    border-bottom: 1px solid var(--border-subtle);
+    backdrop-filter: blur(16px);
+    z-index: 20;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 220px;
+  }
+
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, rgba(34, 211, 238, 0.22), rgba(244, 63, 94, 0.18));
+    border: 1px solid rgba(34, 211, 238, 0.4);
+    display: grid;
+    place-items: center;
+    box-shadow: 0 0 18px rgba(34, 211, 238, 0.2);
+    flex-shrink: 0;
+  }
+
+  .brand-title {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .brand-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+  }
+
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    color: var(--emerald);
+    font-size: 10px;
+    font-weight: 600;
+    font-family: var(--font-mono);
+    letter-spacing: 0.04em;
+  }
+
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--emerald);
+    box-shadow: 0 0 8px var(--emerald);
+    animation: pulse-dot 2s infinite;
+  }
+
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.8); }
+  }
+
+  /* Segmented Control */
+  .topbar-center {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: nowrap;
+  }
+
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    background: rgba(6, 9, 17, 0.85);
+    border: 1px solid var(--border-subtle);
+    border-radius: 9px;
+    padding: 3px;
+    gap: 2px;
+  }
+
+  .seg-label {
+    font-size: 11px;
+    color: var(--text-muted);
+    padding: 0 8px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 11px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.18s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  .seg-btn:hover {
+    color: var(--text-primary);
+    background: rgba(148, 163, 184, 0.08);
+  }
+
+  .seg-btn.active {
+    background: rgba(34, 211, 238, 0.16);
+    color: var(--cyan);
+    box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.35);
+    font-weight: 600;
+  }
+
+  .seg-btn.active-blast {
+    background: rgba(245, 158, 11, 0.18);
+    color: var(--amber);
+    box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.4);
+    font-weight: 600;
+  }
+
+  .count-chip {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.08);
+    color: inherit;
+  }
+
+  /* Action Buttons */
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 7px 12px;
+    border-radius: 8px;
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid var(--border-subtle);
+    background: rgba(18, 28, 48, 0.72);
+    color: var(--text-primary);
+    transition: all 0.18s ease;
+    white-space: nowrap;
+  }
+
+  .btn:hover:not(:disabled) {
+    background: rgba(30, 44, 72, 0.9);
+    border-color: rgba(148, 163, 184, 0.3);
+    transform: translateY(-1px);
+  }
+
+  .btn:active:not(:disabled) {
+    transform: translateY(0);
+  }
+
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .btn-jury {
+    background: linear-gradient(135deg, rgba(244, 63, 94, 0.18), rgba(245, 158, 11, 0.15));
+    border-color: rgba(244, 63, 94, 0.45);
+    color: #fda4af;
+  }
+
+  .btn-jury:hover:not(:disabled) {
+    background: linear-gradient(135deg, rgba(244, 63, 94, 0.3), rgba(245, 158, 11, 0.24));
+    border-color: var(--crimson);
+    color: #fff;
+    box-shadow: var(--shadow-glow-crimson);
+  }
+
+  .btn-manual {
+    border-color: rgba(168, 85, 247, 0.42);
+    background: rgba(168, 85, 247, 0.12);
+    color: #d8b4fe;
+  }
+
+  .btn-manual:hover:not(:disabled) {
+    background: rgba(168, 85, 247, 0.22);
+    border-color: var(--violet);
+    color: #fff;
+  }
+
+  .btn-primary {
+    background: linear-gradient(135deg, #0891b2, #0284c7);
+    border-color: rgba(34, 211, 238, 0.55);
+    color: #fff;
+    box-shadow: 0 4px 16px rgba(8, 145, 178, 0.28);
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    background: linear-gradient(135deg, #06b6d4, #0ea5e9);
+    box-shadow: 0 4px 22px rgba(34, 211, 238, 0.38);
+  }
+
+  .btn-emerald {
+    background: linear-gradient(135deg, #059669, #10b981);
+    border-color: rgba(52, 211, 153, 0.55);
+    color: #fff;
+    box-shadow: 0 4px 18px rgba(16, 185, 129, 0.3);
+  }
+
+  .btn-ghost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--text-secondary);
+    padding: 5px 8px;
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    background: rgba(148, 163, 184, 0.1);
+    color: var(--text-primary);
+    border-color: transparent;
+    transform: none;
+  }
+
+  /* ==================== WORKSPACE 3-COLUMN LAYOUT ==================== */
+  .workspace {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 310px 1fr 370px;
+    min-height: 0;
+    position: relative;
+  }
+
+  .side-panel {
+    background: var(--bg-glass);
+    backdrop-filter: blur(16px);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    z-index: 10;
+  }
+
+  .side-panel.left {
+    border-right: 1px solid var(--border-subtle);
+  }
+
+  .side-panel.right {
+    border-left: 1px solid var(--border-subtle);
+  }
+
+  .panel-header {
+    padding: 14px 16px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .panel-title {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .panel-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .panel-scroll::-webkit-scrollbar {
+    width: 6px;
+  }
+  .panel-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .panel-scroll::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.2);
+    border-radius: 99px;
+  }
+
+  /* ==================== KPI SUMMARY STRIP ==================== */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .kpi-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  }
+
+  .kpi-card.danger {
+    border-color: rgba(244, 63, 94, 0.35);
+    background: linear-gradient(180deg, rgba(244, 63, 94, 0.1), rgba(18, 28, 48, 0.65));
+  }
+
+  .kpi-card.safe {
+    border-color: rgba(16, 185, 129, 0.42);
+    background: linear-gradient(180deg, rgba(16, 185, 129, 0.14), rgba(18, 28, 48, 0.65));
+    box-shadow: var(--shadow-glow-emerald);
+  }
+
+  .kpi-label {
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .kpi-value {
+    font-family: var(--font-mono);
+    font-size: 22px;
+    font-weight: 700;
+    line-height: 1.15;
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .kpi-sub {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+  }
+
+  /* ==================== FIXES / REMEDIATION CARDS ==================== */
+  .section-caption {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-top: 2px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .fix-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 11px 12px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    position: relative;
+  }
+
+  .fix-card:hover {
+    background: var(--bg-card-hover);
+    border-color: rgba(34, 211, 238, 0.35);
+  }
+
+  .fix-card.checked {
+    background: rgba(16, 185, 129, 0.1);
+    border-color: rgba(16, 185, 129, 0.45);
+  }
+
+  .fix-card.locked {
+    cursor: not-allowed;
+    background: rgba(245, 158, 11, 0.06);
+    border-color: rgba(245, 158, 11, 0.28);
+    border-style: dashed;
+  }
+
+  .fix-card.locked:hover {
+    background: rgba(245, 158, 11, 0.1);
+    border-color: rgba(245, 158, 11, 0.45);
+  }
+
+  .fix-card.shake {
+    animation: shake-x 0.35s ease;
+  }
+
+  @keyframes shake-x {
+    0%, 100% { transform: translateX(0); }
+    25% { transform: translateX(-4px); }
+    50% { transform: translateX(4px); }
+    75% { transform: translateX(-3px); }
+  }
+
+  .fix-top {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .custom-check {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    border: 1.5px solid rgba(148, 163, 184, 0.45);
+    background: rgba(6, 9, 17, 0.7);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    margin-top: 1px;
+    transition: all 0.18s ease;
+  }
+
+  .fix-card.checked .custom-check {
+    background: var(--emerald);
+    border-color: var(--emerald);
+    box-shadow: 0 0 10px rgba(16, 185, 129, 0.45);
+  }
+
+  .fix-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 1.3;
+  }
+
+  .fix-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-left: 28px;
+  }
+
+  .mono-badge {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+  }
+
+  .badge-impact {
+    background: rgba(34, 211, 238, 0.14);
+    border-color: rgba(34, 211, 238, 0.32);
+    color: var(--cyan);
+    font-weight: 600;
+  }
+
+  .fix-card.checked .badge-impact {
+    background: rgba(16, 185, 129, 0.18);
+    border-color: rgba(16, 185, 129, 0.4);
+    color: var(--emerald);
+  }
+
+  .badge-lock {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.35);
+    color: var(--amber);
+    font-weight: 600;
+  }
+
+  .badge-auto {
+    background: rgba(34, 211, 238, 0.12);
+    border-color: rgba(34, 211, 238, 0.3);
+    color: var(--cyan);
+    font-weight: 600;
+  }
+
+  .badge-manual {
+    background: rgba(168, 85, 247, 0.16);
+    border-color: rgba(168, 85, 247, 0.4);
+    color: #d8b4fe;
+    font-weight: 600;
+  }
+
+  .badge-new {
+    background: rgba(244, 63, 94, 0.2);
+    border-color: rgba(244, 63, 94, 0.5);
+    color: #fda4af;
+    font-weight: 700;
+  }
+
+  .fix-desc {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    padding-left: 28px;
+  }
+
+  .verify-box {
+    margin-top: 4px;
+    padding: 12px;
+    border-radius: var(--radius-md);
+    background: rgba(10, 16, 29, 0.88);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .verify-status {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .verify-status.show {
+    display: flex;
+  }
+
+  .verify-status.scanning {
+    background: rgba(34, 211, 238, 0.12);
+    border: 1px solid rgba(34, 211, 238, 0.35);
+    color: var(--cyan);
+  }
+
+  .verify-status.verified-zero {
+    background: rgba(16, 185, 129, 0.15);
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    color: #34d399;
+    box-shadow: var(--shadow-glow-emerald);
+  }
+
+  .verify-status.verified-warn {
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    color: #fbbf24;
+  }
+
+  /* ==================== CENTER TACTICAL GRAPH CANVAS ==================== */
+  .canvas-stage {
+    position: relative;
+    overflow: hidden;
+    background:
+      linear-gradient(rgba(148, 163, 184, 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(148, 163, 184, 0.035) 1px, transparent 1px),
+      radial-gradient(ellipse at 50% 48%, rgba(14, 24, 44, 0.65), rgba(6, 9, 17, 0.96));
+    background-size: 32px 32px, 32px 32px, 100% 100%;
+    cursor: grab;
+    user-select: none;
+  }
+
+  .canvas-stage.panning {
+    cursor: grabbing;
+  }
+
+  #tacticalSvg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* Floating HUD Overlays on Canvas */
+  .canvas-hud-top {
+    position: absolute;
+    top: 14px;
+    left: 16px;
+    right: 16px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    pointer-events: none;
+    z-index: 8;
+    gap: 12px;
+  }
+
+  .hud-pill {
+    pointer-events: auto;
+    background: rgba(10, 16, 29, 0.86);
+    border: 1px solid var(--border-subtle);
+    backdrop-filter: blur(12px);
+    border-radius: 10px;
+    padding: 8px 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  }
+
+  /* Jury Stopwatch Banner */
+  .jury-banner {
+    display: none;
+    pointer-events: auto;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 14px;
+    border-radius: 11px;
+    background: rgba(15, 10, 22, 0.94);
+    border: 1px solid rgba(244, 63, 94, 0.55);
+    backdrop-filter: blur(14px);
+    box-shadow: 0 0 30px rgba(244, 63, 94, 0.25);
+    animation: slide-down 0.25s ease;
+  }
+
+  .jury-banner.show {
+    display: flex;
+  }
+
+  .jury-banner.found {
+    border-color: rgba(16, 185, 129, 0.6);
+    background: rgba(8, 22, 20, 0.94);
+    box-shadow: 0 0 30px rgba(16, 185, 129, 0.25);
+  }
+
+  @keyframes slide-down {
+    from { opacity: 0; transform: translateY(-10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .jury-timer {
+    font-family: var(--font-mono);
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--crimson);
+    min-width: 74px;
+  }
+
+  .jury-banner.found .jury-timer {
+    color: var(--emerald);
+  }
+
+  /* Blast Radius HUD */
+  .blast-hud {
+    position: absolute;
+    bottom: 16px;
+    left: 16px;
+    pointer-events: auto;
+    background: rgba(12, 19, 34, 0.92);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    backdrop-filter: blur(14px);
+    border-radius: 12px;
+    padding: 13px 15px;
+    width: 340px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    display: none;
+    flex-direction: column;
+    gap: 9px;
+    z-index: 9;
+  }
+
+  .blast-hud.show {
+    display: flex;
+  }
+
+  .blast-bar-track {
+    height: 7px;
+    border-radius: 99px;
+    background: rgba(148, 163, 184, 0.16);
+    overflow: hidden;
+  }
+
+  .blast-bar-fill {
+    height: 100%;
+    border-radius: 99px;
+    background: linear-gradient(90deg, var(--amber), var(--crimson));
+    transition: width 0.35s ease;
+  }
+
+  /* Node Inspector Floating Card */
+  .node-inspector {
+    position: absolute;
+    bottom: 16px;
+    left: 16px;
+    width: 330px;
+    background: rgba(10, 16, 29, 0.93);
+    border: 1px solid rgba(34, 211, 238, 0.35);
+    backdrop-filter: blur(14px);
+    border-radius: 12px;
+    padding: 13px 15px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 9;
+  }
+
+  .node-inspector.show {
+    display: flex;
+  }
+
+  /* Canvas Controls Bottom Right */
+  .canvas-controls {
+    position: absolute;
+    bottom: 16px;
+    right: 16px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    z-index: 8;
+  }
+
+  .icon-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: rgba(10, 16, 29, 0.88);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    backdrop-filter: blur(10px);
+    transition: all 0.15s ease;
+    font-family: var(--font-mono);
+    font-size: 14px;
+  }
+
+  .icon-btn:hover {
+    color: var(--text-primary);
+    border-color: rgba(34, 211, 238, 0.4);
+    background: rgba(18, 28, 48, 0.95);
+  }
+
+  .legend-bar {
+    position: absolute;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(10, 16, 29, 0.84);
+    border: 1px solid var(--border-subtle);
+    backdrop-filter: blur(10px);
+    border-radius: 99px;
+    padding: 6px 14px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    z-index: 7;
+    white-space: nowrap;
+  }
+
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .legend-swatch {
+    width: 14px;
+    height: 3px;
+    border-radius: 2px;
+  }
+
+  /* ==================== RIGHT PANEL: ATTACK PATHS ==================== */
+  .path-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 12px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .path-card:hover {
+    background: var(--bg-card-hover);
+    border-color: rgba(148, 163, 184, 0.32);
+  }
+
+  .path-card.selected {
+    background: rgba(34, 211, 238, 0.1);
+    border-color: rgba(34, 211, 238, 0.55);
+    box-shadow: var(--shadow-glow-cyan);
+  }
+
+  .path-card.broken {
+    opacity: 0.55;
+    border-style: dashed;
+    border-color: rgba(16, 185, 129, 0.35);
+    background: rgba(16, 185, 129, 0.04);
+  }
+
+  .path-card.new-jury {
+    border-color: rgba(244, 63, 94, 0.55);
+    background: linear-gradient(135deg, rgba(244, 63, 94, 0.14), rgba(18, 28, 48, 0.72));
+  }
+
+  .path-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .path-name {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .ease-pill {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 7px;
+    white-space: nowrap;
+  }
+
+  .ease-high {
+    background: var(--crimson-dim);
+    color: #fb7185;
+    border: 1px solid rgba(244, 63, 94, 0.4);
+  }
+
+  .ease-med {
+    background: var(--amber-dim);
+    color: #fbbf24;
+    border: 1px solid rgba(245, 158, 11, 0.4);
+  }
+
+  .ease-low {
+    background: var(--cyan-dim);
+    color: var(--cyan);
+    border: 1px solid rgba(34, 211, 238, 0.35);
+  }
+
+  .ease-broken {
+    background: var(--emerald-dim);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.4);
+    text-decoration: line-through;
+  }
+
+  .path-chain {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .chain-node {
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(6, 9, 17, 0.75);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    color: var(--text-primary);
+  }
+
+  .chain-node.crit {
+    border-color: rgba(244, 63, 94, 0.45);
+    color: #fda4af;
+  }
+
+  .chain-and {
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(245, 158, 11, 0.2);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: var(--amber);
+    font-weight: 700;
+  }
+
+  /* Step-by-step details inside selected path */
+  .path-steps {
+    display: none;
+    margin-top: 6px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .path-card.selected .path-steps {
+    display: flex;
+  }
+
+  .step-item {
+    display: grid;
+    grid-template-columns: 20px 1fr;
+    gap: 8px;
+    position: relative;
+  }
+
+  .step-num {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: rgba(34, 211, 238, 0.16);
+    border: 1px solid rgba(34, 211, 238, 0.4);
+    color: var(--cyan);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    margin-top: 1px;
+  }
+
+  .step-body {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .step-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .step-evidence {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: #93c5fd;
+    background: rgba(6, 9, 17, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 5px;
+    padding: 4px 7px;
+    word-break: break-all;
+  }
+
+  /* ==================== SVG GRAPH STYLING ==================== */
+  .subnet-box {
+    transition: opacity 0.25s ease;
+  }
+
+  .edge-path {
+    fill: none;
+    stroke-linecap: round;
+    transition: stroke 0.25s ease, stroke-width 0.25s ease, opacity 0.25s ease;
+  }
+
+  .edge-flow {
+    fill: none;
+    stroke-linecap: round;
+    stroke-dasharray: 8 14;
+    animation: flow-dash 1.15s linear infinite;
+    pointer-events: none;
+  }
+
+  .edge-flow.fast {
+    animation-duration: 0.75s;
+  }
+
+  @keyframes flow-dash {
+    to {
+      stroke-dashoffset: -44;
+    }
+  }
+
+  .node-group {
+    cursor: pointer;
+    transition: opacity 0.25s ease;
+  }
+
+  .node-group:hover .node-body {
+    filter: brightness(1.18);
+  }
+
+  .pulse-ring {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: node-pulse 2.2s ease-out infinite;
+  }
+
+  @keyframes node-pulse {
+    0% { transform: scale(1); opacity: 0.75; }
+    100% { transform: scale(1.65); opacity: 0; }
+  }
+
+  .blast-wave {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: sonar-wave 2s ease-out infinite;
+    pointer-events: none;
+  }
+
+  @keyframes sonar-wave {
+    0% { transform: scale(0.9); opacity: 0.85; }
+    100% { transform: scale(2.8); opacity: 0; }
+  }
+
+  .scan-ring {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: spin-scan 0.9s linear infinite;
+  }
+
+  @keyframes spin-scan {
+    to { transform: rotate(360deg); }
+  }
+
+  /* ==================== MODAL ==================== */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(3, 6, 14, 0.78);
+    backdrop-filter: blur(8px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+  }
+
+  .modal-backdrop.open {
+    display: flex;
+  }
+
+  .modal {
+    width: 440px;
+    max-width: calc(100vw - 32px);
+    background: #0d1526;
+    border: 1px solid rgba(168, 85, 247, 0.4);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 32px rgba(168, 85, 247, 0.16);
+    overflow: hidden;
+    animation: modal-pop 0.2s ease;
+  }
+
+  @keyframes modal-pop {
+    from { opacity: 0; transform: scale(0.95) translateY(8px); }
+    to { opacity: 1; transform: scale(1) translateY(0); }
+  }
+
+  .modal-header {
+    padding: 15px 18px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .modal-body {
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .form-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .form-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .form-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .form-input, .form-select {
+    background: rgba(6, 9, 17, 0.85);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    padding: 8px 10px;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    outline: none;
+    transition: border-color 0.15s ease;
+  }
+
+  .form-input:focus, .form-select:focus {
+    border-color: var(--violet);
+  }
+
+  .modal-footer {
+    padding: 12px 18px;
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    background: rgba(6, 9, 17, 0.45);
+  }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    bottom: 22px;
+    left: 50%;
+    transform: translateX(-50%) translateY(20px);
+    background: rgba(13, 21, 38, 0.96);
+    border: 1px solid rgba(34, 211, 238, 0.45);
+    color: var(--text-primary);
+    padding: 9px 16px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.25s ease;
+    z-index: 120;
+  }
+
+  .toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  .manual-list-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: 7px;
+    background: rgba(168, 85, 247, 0.1);
+    border: 1px solid rgba(168, 85, 247, 0.3);
+    font-size: 11.5px;
+  }
+
+  @media (max-width: 1180px) {
+    .workspace {
+      grid-template-columns: 270px 1fr 310px;
+    }
+    .brand-sub { display: none; }
+    .legend-bar { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+
+  <!-- ==================== TOP COMMAND BAR ==================== -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="5" cy="12" r="2.5"></circle>
+          <circle cx="19" cy="6" r="2.5" stroke="#f43f5e"></circle>
+          <circle cx="19" cy="18" r="2.5"></circle>
+          <path d="M7.3 11L16.7 7"></path>
+          <path d="M7.3 13L16.7 17"></path>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">
+          Тактическая карта сети
+          <span class="live-pill"><span class="live-dot"></span>LIVE</span>
+        </div>
+        <div class="brand-sub">Граф путей атаки · 6 узлов · 2 подсети</div>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <!-- Target Selector -->
+      <div class="segmented" role="group" aria-label="Выбор цели">
+        <span class="seg-label">Цель:</span>
+        <button class="seg-btn active" id="btnTargetAny" onclick="setTargetMode('any')">
+          Любая учётка на db <span class="count-chip" id="chipTargetAny">3</span>
+        </button>
+        <button class="seg-btn" id="btnTargetRoot" onclick="setTargetMode('root')">
+          Только root@db <span class="count-chip" id="chipTargetRoot">2</span>
+        </button>
+      </div>
+
+      <!-- View Mode Selector -->
+      <div class="segmented" role="group" aria-label="Режим анализа">
+        <button class="seg-btn active" id="btnModePaths" onclick="setViewMode('paths')">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          Пути атаки
+        </button>
+        <button class="seg-btn" id="btnModeBlast" onclick="setViewMode('blast')">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7" stroke-dasharray="3 3"/><circle cx="12" cy="12" r="10.5" opacity="0.5"/></svg>
+          Волна захвата (27 сек)
+        </button>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <button class="btn btn-manual" onclick="openManualModal()">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        Добавить факт вручную
+      </button>
+      <button class="btn btn-jury" id="btnJuryTest" onclick="startJuryTest()">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        Тест жюри: подбросить новую дыру
+      </button>
+      <button class="btn" id="btnResetStand" onclick="resetStand()" title="Сбросить все изменения, исправления и тест жюри">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+        Сбросить стенд
+      </button>
+    </div>
+  </header>
+
+  <!-- ==================== 3-COLUMN WORKSPACE ==================== -->
+  <div class="workspace">
+
+    <!-- LEFT PANEL: KPI + FIXES -->
+    <aside class="side-panel left">
+      <div class="panel-header">
+        <div class="panel-title">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          Главные точки разрыва
+        </div>
+        <span class="mono-badge" id="fixCounterBadge">0 / 2 выбрано</span>
+      </div>
+
+      <div class="panel-scroll">
+        <!-- KPI Cards -->
+        <div class="kpi-grid">
+          <div class="kpi-card danger" id="kpiPathsCard">
+            <span class="kpi-label">Активных путей до db</span>
+            <div class="kpi-value" id="kpiActivePaths" style="color: var(--crimson);">3</div>
+            <span class="kpi-sub" id="kpiPathsSub">из 3 найденных</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Макс. лёгкость пути</span>
+            <div class="kpi-value" id="kpiMaxEase" style="color: var(--amber);">24%</div>
+            <span class="kpi-sub" id="kpiEaseSub">критичный риск</span>
+          </div>
+        </div>
+
+        <div class="section-caption">
+          <span>Примерить исправления на графе</span>
+        </div>
+
+        <!-- Fix 1: dbkey -->
+        <div class="fix-card" id="fixCard_dbkey" onclick="toggleFix('dbkey')">
+          <div class="fix-top">
+            <div class="custom-check" id="check_dbkey"></div>
+            <div class="fix-title">Убрать ключ <span style="font-family:var(--font-mono);color:var(--cyan);">dbkey</span> с бэкап-сервера</div>
+          </div>
+          <div class="fix-desc">Удалить приватный ключ <code style="font-family:var(--font-mono);color:#cbd5e1;">/root/.ssh/id_rsa_dbkey</code> на <b>bak</b> и отозвать его на <b>db</b>.</div>
+          <div class="fix-meta">
+            <span class="mono-badge badge-impact" id="impact_dbkey">Рвёт 2 из 3 путей</span>
+            <span class="mono-badge">bak → db</span>
+          </div>
+        </div>
+
+        <!-- Fix 2: ops_enc -->
+        <div class="fix-card" id="fixCard_ops_enc" onclick="toggleFix('ops_enc')">
+          <div class="fix-top">
+            <div class="custom-check" id="check_ops_enc"></div>
+            <div class="fix-title">Отозвать ключ <span style="font-family:var(--font-mono);color:var(--cyan);">ops_enc</span> для audit@db</div>
+          </div>
+          <div class="fix-desc">Убрать ключ <code style="font-family:var(--font-mono);color:#cbd5e1;">/opt/keys/ops_enc.pem</code> из <code style="font-family:var(--font-mono);">authorized_keys</code> на <b>db</b>.</div>
+          <div class="fix-meta">
+            <span class="mono-badge badge-impact" id="impact_ops_enc">Рвёт 1 из 3 путей</span>
+            <span class="mono-badge">dev + app → db</span>
+          </div>
+        </div>
+
+        <!-- Dynamic Fix 3 (shown only when Jury Test hole is active) -->
+        <div class="fix-card" id="fixCard_leaked" style="display:none; border-color: rgba(244,63,94,0.45);" onclick="toggleFix('leaked')">
+          <div class="fix-top">
+            <div class="custom-check" id="check_leaked"></div>
+            <div class="fix-title">Удалить утёкший ключ <span style="font-family:var(--font-mono);color:#fda4af;">/tmp/leaked_key</span></div>
+          </div>
+          <div class="fix-desc">Очистить временный ключ на <b>app</b>, дающий прямой вход на <b>root@db</b>.</div>
+          <div class="fix-meta">
+            <span class="mono-badge badge-new">Новая дыра</span>
+            <span class="mono-badge">app → db</span>
+          </div>
+        </div>
+
+        <!-- Locked Business Constraint -->
+        <div class="fix-card locked" id="lockedBusinessCard" onclick="triggerBusinessLockNotice()">
+          <div class="fix-top">
+            <div style="width:18px;height:18px;display:grid;place-items:center;color:var(--amber);flex-shrink:0;margin-top:1px;">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </div>
+            <div class="fix-title" style="color:#fde68a;">Защищено бизнесом: ws → web:8080 не трогать</div>
+          </div>
+          <div class="fix-desc">Портал <code style="font-family:var(--font-mono);color:#fcd34d;">LegacyPortal/1.4.2</code> нужен сотрудникам 24/7. Остановка запрещена SLA — рвём цепочку глубже.</div>
+          <div class="fix-meta">
+            <span class="mono-badge badge-lock">🔒 Ограничение бизнеса</span>
+          </div>
+        </div>
+
+        <!-- Live Verification Action -->
+        <div class="verify-box">
+          <button class="btn btn-primary" id="btnVerifyLive" onclick="runLiveVerification()" style="width:100%; padding: 9px 12px;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+            Применить на живой сети и перепроверить
+          </button>
+          <div class="verify-status" id="verifyStatusBanner"></div>
+        </div>
+
+        <!-- Manual facts list (appears when user adds manual edges) -->
+        <div id="manualFactsSection" style="display:none; flex-direction:column; gap:6px;">
+          <div class="section-caption">
+            <span>Факты, добавленные вручную</span>
+          </div>
+          <div id="manualFactsList" style="display:flex; flex-direction:column; gap:6px;"></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- CENTER PANEL: INTERACTIVE TACTICAL SVG GRAPH -->
+    <main class="canvas-stage" id="canvasStage">
+      <!-- Top Floating HUD -->
+      <div class="canvas-hud-top">
+        <div class="hud-pill" id="modeHintPill">
+          <span style="width:8px;height:8px;border-radius:50%;background:var(--cyan);box-shadow:0 0 8px var(--cyan);"></span>
+          <span id="modeHintText">Кликните путь справа для разбора · Узлы можно перетаскивать</span>
+        </div>
+
+        <!-- Jury Test Live Stopwatch Banner -->
+        <div class="jury-banner" id="juryBanner">
+          <div style="display:flex;flex-direction:column;">
+            <span style="font-size:10px;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-secondary);" id="juryStatusTitle">Тест жюри · Сканирование изменений</span>
+            <span style="font-size:12.5px;font-weight:700;color:var(--text-primary);" id="juryStatusText">Подбрасываем ключ /tmp/leaked_key на app...</span>
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:flex-end;">
+            <span class="jury-timer" id="juryTimerValue">00:00.0</span>
+            <span style="font-family:var(--font-mono);font-size:10px;color:var(--text-muted);">норматив &lt; 02:00</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Main SVG Canvas -->
+      <svg id="tacticalSvg" viewBox="0 0 920 560" preserveAspectRatio="xMidYMid meet">
+        <defs>
+          <!-- Glow Filters -->
+          <filter id="glowCyan" x="-30%" y="-30%" width="160%" height="160%">
+            <feGaussianBlur stdDeviation="3.5" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+          <filter id="glowCrimson" x="-35%" y="-35%" width="170%" height="170%">
+            <feGaussianBlur stdDeviation="4.5" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+          <filter id="glowAmber" x="-30%" y="-30%" width="160%" height="160%">
+            <feGaussianBlur stdDeviation="3.5" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+          <filter id="glowEmerald" x="-30%" y="-30%" width="160%" height="160%">
+            <feGaussianBlur stdDeviation="4" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+
+          <!-- Arrow Markers -->
+          <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#22d3ee" />
+          </marker>
+          <marker id="arrow-crimson" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#f43f5e" />
+          </marker>
+          <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#f59e0b" />
+          </marker>
+          <marker id="arrow-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#a855f7" />
+          </marker>
+          <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#475569" />
+          </marker>
+          <marker id="arrow-broken" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#10b981" opacity="0.55" />
+          </marker>
+
+          <!-- Subnet Gradients -->
+          <linearGradient id="gradUserSubnet" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.09" />
+            <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.02" />
+          </linearGradient>
+          <linearGradient id="gradCoreSubnet" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.03" />
+            <stop offset="100%" stop-color="#f43f5e" stop-opacity="0.11" />
+          </linearGradient>
+          <linearGradient id="gradBridgeZone" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.08" />
+            <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.02" />
+          </linearGradient>
+        </defs>
+
+        <g id="viewportGroup">
+          <!-- Subnets Layer -->
+          <g id="subnetsLayer">
+            <!-- USER Subnet 172.29.0.0/24 -->
+            <rect class="subnet-box" x="30" y="34" width="576" height="492" rx="18"
+              fill="url(#gradUserSubnet)" stroke="rgba(56, 189, 248, 0.28)" stroke-width="1.4" stroke-dasharray="6 4" />
+            <text x="48" y="60" fill="#38bdf8" font-family="Inter, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.06em">ПОЛЬЗОВАТЕЛЬСКАЯ СЕТЬ</text>
+            <text x="48" y="76" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="10.5">172.29.0.0/24 · сегмент USER</text>
+
+            <!-- CORE Subnet 172.30.0.0/24 -->
+            <rect class="subnet-box" x="412" y="34" width="478" height="492" rx="18"
+              fill="url(#gradCoreSubnet)" stroke="rgba(244, 63, 94, 0.32)" stroke-width="1.4" stroke-dasharray="6 4" />
+            <text x="872" y="60" text-anchor="end" fill="#fb7185" font-family="Inter, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.06em">ЯДРО СЕТИ</text>
+            <text x="872" y="76" text-anchor="end" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="10.5">172.30.0.0/24 · сегмент CORE</text>
+
+            <!-- Bridge Overlap Highlight -->
+            <rect x="412" y="34" width="194" height="492" rx="10"
+              fill="url(#gradBridgeZone)" stroke="none" pointer-events="none" />
+            <rect x="448" y="492" width="122" height="22" rx="6" fill="rgba(245, 158, 11, 0.14)" stroke="rgba(245, 158, 11, 0.35)" />
+            <text x="509" y="507" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600">МОСТ USER + CORE</text>
+          </g>
+
+          <!-- Edges Layer -->
+          <g id="edgesLayer"></g>
+
+          <!-- AND-Gate Layer (for Path #3) -->
+          <g id="andGateLayer"></g>
+
+          <!-- Blast Waves Layer -->
+          <g id="blastLayer"></g>
+
+          <!-- Nodes Layer -->
+          <g id="nodesLayer"></g>
+        </g>
+      </svg>
+
+      <!-- Blast Radius HUD (visible in Blast mode) -->
+      <div class="blast-hud" id="blastHud">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <div style="display:flex;align-items:center;gap:7px;">
+            <span style="width:9px;height:9px;border-radius:50%;background:var(--amber);box-shadow:0 0 10px var(--amber);"></span>
+            <span style="font-weight:700;font-size:13px;color:#fde68a;">Волна захвата (эффект 27 сек)</span>
+          </div>
+          <span class="mono-badge" id="blastOriginBadge" style="color:var(--amber);border-color:rgba(245,158,11,0.4);">Старт: ws</span>
+        </div>
+        <div style="font-size:11.5px;color:var(--text-secondary);">Кликните по любому узлу на карте, чтобы увидеть радиус поражения за 1 и 2 шага.</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:2px;">
+          <div style="background:rgba(6,9,17,0.7);border:1px solid var(--border-subtle);border-radius:7px;padding:7px 8px;">
+            <div style="font-size:10px;color:var(--text-muted);">За 1 шаг</div>
+            <div style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--amber);" id="blastHop1Count">3</div>
+          </div>
+          <div style="background:rgba(6,9,17,0.7);border:1px solid var(--border-subtle);border-radius:7px;padding:7px 8px;">
+            <div style="font-size:10px;color:var(--text-muted);">За 2 шага</div>
+            <div style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--crimson);" id="blastHop2Count">2</div>
+          </div>
+          <div style="background:rgba(6,9,17,0.7);border:1px solid var(--border-subtle);border-radius:7px;padding:7px 8px;">
+            <div style="font-size:10px;color:var(--text-muted);">Под ударом</div>
+            <div style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:#fff;" id="blastPercent">100%</div>
+          </div>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:4px;">
+            <span style="color:var(--text-secondary);">Охват сети за 2 шага</span>
+            <span style="font-family:var(--font-mono);color:#fda4af;" id="blastNodesSummary">6 из 6 узлов</span>
+          </div>
+          <div class="blast-bar-track">
+            <div class="blast-bar-fill" id="blastBarFill" style="width:100%;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Node Inspector Floating Card (in Paths mode when a node is clicked) -->
+      <div class="node-inspector" id="nodeInspector"></div>
+
+      <!-- Legend Bar -->
+      <div class="legend-bar">
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--crimson);"></span>Активный путь</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--amber);"></span>Условие «И»</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--violet);height:2px;border-top:2px dashed var(--violet);background:none;"></span>Вручную</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--emerald);opacity:0.7;"></span>Разорвано</span>
+      </div>
+
+      <!-- Zoom / Reset Controls -->
+      <div class="canvas-controls">
+        <button class="icon-btn" onclick="zoomCanvas(1.15)" title="Приблизить">+</button>
+        <button class="icon-btn" onclick="zoomCanvas(0.87)" title="Отдалить">−</button>
+        <button class="icon-btn" onclick="resetCamera()" title="Сбросить масштаб и позиции">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+        </button>
+      </div>
+    </main>
+
+    <!-- RIGHT PANEL: ATTACK PATHS & EVIDENCE -->
+    <aside class="side-panel right">
+      <div class="panel-header">
+        <div class="panel-title">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f43f5e" stroke-width="2.2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          Пути атаки до db
+        </div>
+        <button class="btn btn-ghost" id="btnClearSelection" onclick="selectPath(null)" style="display:none;font-size:11px;">Показать все</button>
+      </div>
+
+      <div class="panel-scroll" id="pathsListContainer">
+        <!-- Populated dynamically -->
+      </div>
+    </aside>
+
+  </div>
+</div>
+
+<!-- ==================== MODAL: ADD MANUAL FACT ==================== -->
+<div class="modal-backdrop" id="manualModalBackdrop" onclick="if(event.target===this) closeManualModal()">
+  <div class="modal">
+    <div class="modal-header">
+      <div style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;">
+        <span style="width:8px;height:8px;border-radius:50%;background:var(--violet);box-shadow:0 0 10px var(--violet);"></span>
+        Добавить факт вручную
+      </div>
+      <button class="btn btn-ghost" onclick="closeManualModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="font-size:12px;color:var(--text-secondary);">
+        Добавьте связь, обнаруженную аналитиком при ручной проверке. Она появится на графе пунктиром с бейджем <span class="mono-badge badge-manual">ВРУЧНУЮ</span>.
+      </div>
+      <div class="form-row">
+        <div class="form-field">
+          <label class="form-label">Откуда (узел)</label>
+          <select class="form-select" id="manualFrom">
+            <option value="ws">ws (Рабочая станция)</option>
+            <option value="web" selected>web (Веб-сервер)</option>
+            <option value="dev">dev (Dev-сервер)</option>
+            <option value="app">app (Сервер приложений)</option>
+            <option value="bak">bak (Сервер бэкапов)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label class="form-label">Куда (узел)</label>
+          <select class="form-select" id="manualTo">
+            <option value="web">web (Веб-сервер)</option>
+            <option value="dev">dev (Dev-сервер)</option>
+            <option value="app">app (Сервер приложений)</option>
+            <option value="bak" selected>bak (Сервер бэкапов)</option>
+            <option value="db">db (Критичная БД)</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-field">
+          <label class="form-label">Способ перехода</label>
+          <input class="form-input" id="manualLabel" type="text" value="Ключ в cron-скрипте" placeholder="Например: токен API, SSH-ключ" />
+        </div>
+        <div class="form-field">
+          <label class="form-label">Оценка лёгкости (%)</label>
+          <input class="form-input" id="manualEase" type="number" min="1" max="95" value="14" />
+        </div>
+      </div>
+      <div class="form-field">
+        <label class="form-label">Файл-улика / комментарий</label>
+        <input class="form-input" id="manualEvidence" type="text" value="/etc/cron.d/nightly_sync -> ssh root@bak" placeholder="Путь к файлу или команда" />
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn" onclick="closeManualModal()">Отмена</button>
+      <button class="btn btn-manual" onclick="submitManualFact()" style="background:rgba(168,85,247,0.28);color:#fff;">
+        Добавить на карту
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- Toast Notification -->
+<div class="toast" id="toastEl"></div>
+
+<script>
+// ==================== DATA MODEL ====================
+const INITIAL_NODES = [
+  {
+    id: 'ws',
+    name: 'ws',
+    title: 'Рабочая станция',
+    role: 'Старт атаки',
+    ip: '172.29.0.10',
+    subnets: ['USER'],
+    x: 112, y: 278,
+    icon: 'laptop',
+    accounts: ['user@ws'],
+    artifacts: ['sudo -l → чтение ключа adm'],
+    summary: 'Точка входа злоумышленника в пользовательской сети 172.29.0.0/24.'
+  },
+  {
+    id: 'web',
+    name: 'web',
+    title: 'Веб-сервер',
+    role: 'LegacyPortal/1.4.2 :8080',
+    ip: '172.29.0.20',
+    subnets: ['USER'],
+    x: 288, y: 122,
+    icon: 'globe',
+    accounts: ['www-data@web'],
+    artifacts: ['Порт :8080 (защищён бизнесом)', '/var/www/app/.env (пароль P2)'],
+    summary: 'Устаревший веб-портал. Содержит сохранённый пароль P2 для deploy@app.'
+  },
+  {
+    id: 'dev',
+    name: 'dev',
+    title: 'Dev-сервер',
+    role: 'SSH :2222 · нет сети в Ядро',
+    ip: '172.29.0.30',
+    subnets: ['USER'],
+    x: 288, y: 438,
+    icon: 'code',
+    accounts: ['dev@dev'],
+    artifacts: ['SSH на порту :2222', '/opt/keys/ops_enc.pem (зашифр. ключ)'],
+    summary: 'Только в сети USER. Прямого маршрута до db нет — ключ ops_enc применяется с узла app.'
+  },
+  {
+    id: 'app',
+    name: 'app',
+    title: 'Сервер приложений',
+    role: 'Мостик USER + CORE',
+    ip: '172.29.0.40 / 172.30.0.40',
+    subnets: ['USER', 'CORE'],
+    x: 498, y: 278,
+    icon: 'server',
+    accounts: ['deploy@app (ключ adm / P2)', 'root@app (пароль P1)'],
+    artifacts: ['Доверяет ключу adm', 'sudo → root с общим паролем P1', 'Точка опоры в Ядре 172.30.0.0/24'],
+    summary: 'Ключевой мостовой узел между Пользовательской сетью и Ядром.'
+  },
+  {
+    id: 'bak',
+    name: 'bak',
+    title: 'Сервер бэкапов',
+    role: 'Мостик USER + CORE',
+    ip: '172.29.0.50 / 172.30.0.50',
+    subnets: ['USER', 'CORE'],
+    x: 528, y: 118,
+    icon: 'archive',
+    accounts: ['root@bak (пароль P1)'],
+    artifacts: ['Повторный пароль P1', '/root/.ssh/id_rsa_dbkey'],
+    summary: 'Хранит приватный SSH-ключ dbkey, открывающий доступ root@db.'
+  },
+  {
+    id: 'db',
+    name: 'db',
+    title: 'База данных',
+    role: 'КРИТИЧНЫЙ УЗЕЛ · CORE',
+    ip: '172.30.0.100',
+    subnets: ['CORE'],
+    x: 794, y: 278,
+    icon: 'database',
+    critical: true,
+    accounts: ['root@db (доверяет dbkey)', 'audit@db (ops_enc, from=172.30.0.0/24)'],
+    artifacts: ['Только подсеть Ядро 172.30.0.0/24', 'Ограничение from=172.30.0.0/24 для audit@db'],
+    summary: 'Главный целевой актив организации. Изолирован в сети Ядра.'
+  }
+];
+
+const INITIAL_AND_GATE = { x: 642, y: 422 };
+
+// Base edges (topology)
+const BASE_EDGES = [
+  { id: 'e_ws_app',  from: 'ws',  to: 'app', label: 'sudo → ключ adm', source: 'АВТО', pathIds: ['p1', 'p3', 'p_jury'] },
+  { id: 'e_ws_web',  from: 'ws',  to: 'web', label: 'web:8080 🔒', source: 'АВТО', pathIds: ['p2'], businessLocked: true },
+  { id: 'e_web_app', from: 'web', to: 'app', label: '.env → пароль P2', source: 'АВТО', pathIds: ['p2'] },
+  { id: 'e_app_bak', from: 'app', to: 'bak', label: 'общий пароль P1', source: 'АВТО', pathIds: ['p1', 'p2'] },
+  { id: 'e_bak_db',  from: 'bak', to: 'db',  label: 'ключ dbkey → root@db', source: 'АВТО', pathIds: ['p1', 'p2'], fixId: 'dbkey' },
+  { id: 'e_ws_dev',  from: 'ws',  to: 'dev', label: 'ключ adm (:2222)', source: 'АВТО', pathIds: ['p3'] },
+  // Path #3 AND-gate edges
+  { id: 'e_dev_and', from: 'dev', to: 'AND', label: 'ключ ops_enc (нет сети до db)', source: 'АВТО', pathIds: ['p3'], isAndInput: true },
+  { id: 'e_app_and', from: 'app', to: 'AND', label: 'выход в Ядро 172.30/24', source: 'АВТО', pathIds: ['p3'], isAndInput: true },
+  { id: 'e_and_db',  from: 'AND', to: 'db',  label: 'audit@db (from=172.30/24)', source: 'АВТО', pathIds: ['p3'], fixId: 'ops_enc', isAndOutput: true }
+];
+
+const JURY_EDGE = {
+  id: 'e_app_db_jury',
+  from: 'app',
+  to: 'db',
+  label: '/tmp/leaked_key → root@db',
+  source: 'АВТО',
+  pathIds: ['p_jury'],
+  fixId: 'leaked',
+  isJury: true
+};
+
+const BASE_PATHS = [
+  {
+    id: 'p1',
+    name: 'Путь #1 · Прямой через ключ adm',
+    ease: 24,
+    targetAccount: 'root@db',
+    isRoot: true,
+    chain: ['ws', 'app', 'bak', 'db'],
+    edgeIds: ['e_ws_app', 'e_app_bak', 'e_bak_db'],
+    fixIds: ['dbkey'],
+    source: 'АВТО',
+    steps: [
+      { title: 'user@ws → чтение ключа adm через sudo', evidence: 'sudo -l → /etc/ssh/adm_id_rsa (права 0644)', tag: 'АВТО' },
+      { title: 'deploy@app → повышение до root (пароль P1)', evidence: 'ssh -i adm_id_rsa deploy@172.29.0.40 → sudo su', tag: 'АВТО' },
+      { title: 'root@app → вход на root@bak по общему паролю P1', evidence: 'Повторное использование пароля P1 на 172.30.0.50', tag: 'АВТО' },
+      { title: 'root@bak → захват root@db ключом dbkey', evidence: '/root/.ssh/id_rsa_dbkey → ssh root@172.30.0.100', tag: 'АВТО' }
+    ]
+  },
+  {
+    id: 'p2',
+    name: 'Путь #2 · Через уязвимый веб-портал',
+    ease: 19,
+    targetAccount: 'root@db',
+    isRoot: true,
+    chain: ['ws', 'web', 'app', 'bak', 'db'],
+    edgeIds: ['e_ws_web', 'e_web_app', 'e_app_bak', 'e_bak_db'],
+    fixIds: ['dbkey'],
+    source: 'АВТО',
+    steps: [
+      { title: 'user@ws → эксплуатация web:8080 (LegacyPortal/1.4.2)', evidence: 'GET /download?file=../../.env (защищено бизнесом)', tag: 'АВТО' },
+      { title: 'Извлечение пароля P2 из конфигурации веб-сервера', evidence: '/var/www/app/.env → APP_DEPLOY_PASS=P2', tag: 'АВТО' },
+      { title: 'deploy@app → sudo → общий пароль P1 → root@bak', evidence: 'Пароль P1 совпадает с root@172.30.0.50', tag: 'АВТО' },
+      { title: 'root@bak → захват root@db ключом dbkey', evidence: '/root/.ssh/id_rsa_dbkey → root@172.30.0.100', tag: 'АВТО' }
+    ]
+  },
+  {
+    id: 'p3',
+    name: 'Путь #3 · Условие «И» (dev + опора на app)',
+    ease: 5,
+    targetAccount: 'audit@db',
+    isRoot: false,
+    isAndPath: true,
+    chain: ['ws', 'dev', 'И', 'app', 'db'],
+    edgeIds: ['e_ws_dev', 'e_ws_app', 'e_dev_and', 'e_app_and', 'e_and_db'],
+    fixIds: ['ops_enc'],
+    source: 'АВТО',
+    steps: [
+      { title: 'user@ws → вход на dev:2222 по ключу adm', evidence: 'ssh -p 2222 -i adm_id_rsa dev@172.29.0.30', tag: 'АВТО' },
+      { title: 'Кража зашифрованного ключа ops_enc на dev', evidence: '/opt/keys/ops_enc.pem (прямой сети dev → db нет!)', tag: 'АВТО' },
+      { title: 'Условие «И»: перенос ключа на мостовой узел app', evidence: 'С app есть выход в Ядро 172.30.0.0/24', tag: 'АВТО' },
+      { title: 'app → вход на audit@db с обходом ограничения сети', evidence: 'authorized_keys: from="172.30.0.0/24" ops_enc → audit@db', tag: 'АВТО' }
+    ]
+  }
+];
+
+const JURY_PATH = {
+  id: 'p_jury',
+  name: 'Путь #4 · Новая дыра (/tmp/leaked_key)',
+  ease: 31,
+  targetAccount: 'root@db',
+  isRoot: true,
+  isJury: true,
+  chain: ['ws', 'app', 'db'],
+  edgeIds: ['e_ws_app', 'e_app_db_jury'],
+  fixIds: ['leaked'],
+  source: 'АВТО',
+  steps: [
+    { title: 'user@ws → ключ adm → deploy@app', evidence: 'sudo -l → /etc/ssh/adm_id_rsa → 172.29.0.40', tag: 'АВТО' },
+    { title: 'Обнаружен подброшенный ключ /tmp/leaked_key на app', evidence: 'Найден при пересканировании за 2.8 сек (права 0644)', tag: 'АВТО' },
+    { title: 'Прямой вход с app на root@db в обход bak', evidence: 'ssh -i /tmp/leaked_key root@172.30.0.100', tag: 'АВТО' }
+  ]
+};
+
+// ==================== APPLICATION STATE ====================
+const state = {
+  nodes: JSON.parse(JSON.stringify(INITIAL_NODES)),
+  andGate: { ...INITIAL_AND_GATE },
+  targetMode: 'any',        // 'any' | 'root'
+  viewMode: 'paths',        // 'paths' | 'blast'
+  selectedPathId: null,
+  selectedNodeId: null,
+  blastOriginId: 'ws',
+  fixes: {
+    dbkey: false,
+    ops_enc: false,
+    leaked: false
+  },
+  juryState: 'idle',        // 'idle' | 'scanning' | 'found'
+  juryTimerInterval: null,
+  juryStartTime: 0,
+  manualEdges: [],          // { id, from, to, label, evidence, ease, source:'ВРУЧНУЮ' }
+  scanningNodeId: null,
+  isVerifying: false,
+  camera: { x: 0, y: 0, scale: 1 }
+};
+
+// ==================== HELPER LOGIC ====================
+function getAllEdges() {
+  const edges = [...BASE_EDGES];
+  if (state.juryState === 'found') {
+    edges.push(JURY_EDGE);
+  }
+  state.manualEdges.forEach(m => {
+    edges.push({
+      id: m.id,
+      from: m.from,
+      to: m.to,
+      label: m.label,
+      evidence: m.evidence,
+      source: 'ВРУЧНУЮ',
+      isManual: true,
+      pathIds: m.pathId ? [m.pathId] : []
+    });
+  });
+  return edges;
+}
+
+function getAllPaths() {
+  const paths = [...BASE_PATHS];
+  if (state.juryState === 'found') {
+    paths.unshift(JURY_PATH);
+  }
+  // If any manual edge reaches 'db' directly or via 'bak'/'app', generate a visible manual path!
+  state.manualEdges.forEach((m, idx) => {
+    if (m.to === 'db') {
+      const chain = m.from === 'ws' ? ['ws', 'db'] : ['ws', m.from, 'db'];
+      const edgeIds = m.from === 'ws' ? [m.id] : [m.from === 'web' ? 'e_ws_web' : m.from === 'dev' ? 'e_ws_dev' : m.from === 'bak' ? 'e_ws_app' : 'e_ws_app', m.id];
+      paths.push({
+        id: m.pathId,
+        name: `Ручной путь #${idx + 1} · ${m.from} → db`,
+        ease: m.ease,
+        targetAccount: 'root@db',
+        isRoot: true,
+        isManual: true,
+        chain,
+        edgeIds,
+        fixIds: [],
+        source: 'ВРУЧНУЮ',
+        steps: [
+          ...(m.from !== 'ws' ? [{ title: `Доступ к узлу ${m.from} из пользовательской сети`, evidence: `Точка опоры: ${m.from}`, tag: 'АВТО' }] : []),
+          { title: `${m.from} → db: ${m.label}`, evidence: m.evidence || 'Подтверждено аналитиком вручную', tag: 'ВРУЧНУЮ' }
+        ]
+      });
+    }
+  });
+  return paths;
+}
+
+function getFilteredPaths() {
+  return getAllPaths().filter(p => state.targetMode === 'any' || p.isRoot);
+}
+
+function isPathBroken(path) {
+  return path.fixIds.some(fid => state.fixes[fid]);
+}
+
+function isEdgeBroken(edge) {
+  return edge.fixId && state.fixes[edge.fixId];
+}
+
+function getActivePaths() {
+  return getFilteredPaths().filter(p => !isPathBroken(p));
+}
+
+function getNodeById(id) {
+  if (id === 'AND') return { id: 'AND', x: state.andGate.x, y: state.andGate.y };
+  return state.nodes.find(n => n.id === id);
+}
+
+// Compute Blast Radius (BFS 1-hop and 2-hop over active directed edges)
+function computeBlastRadius(originId) {
+  const edges = getAllEdges().filter(e => !isEdgeBroken(e));
+  // Build adjacency list; treat AND-gate as reachable if we can reach both dev & app, or simplified 1-hop from app if ops_enc not fixed
+  const adj = {};
+  state.nodes.forEach(n => adj[n.id] = new Set());
+
+  edges.forEach(e => {
+    if (e.from !== 'AND' && e.to !== 'AND') {
+      adj[e.from].add(e.to);
+    }
+  });
+
+  // For blast radius: if ops_enc is NOT fixed, app (with dev key) can reach db
+  if (!state.fixes.ops_enc && state.targetMode === 'any') {
+    adj['app'].add('db');
+  }
+
+  const hop1 = new Set();
+  const hop2 = new Set();
+
+  (adj[originId] || []).forEach(nxt => {
+    if (nxt !== originId) hop1.add(nxt);
+  });
+
+  hop1.forEach(n1 => {
+    (adj[n1] || []).forEach(n2 => {
+      if (n2 !== originId && !hop1.has(n2)) {
+        hop2.add(n2);
+      }
+    });
+  });
+
+  const totalAffected = 1 + hop1.size + hop2.size;
+  const pct = Math.round((totalAffected / state.nodes.length) * 100);
+  return { originId, hop1, hop2, totalAffected, pct };
+}
+
+// ==================== RENDERING: SVG GRAPH ====================
+function getNodeIconSvg(type, color) {
+  const props = `width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"`;
+  switch (type) {
+    case 'laptop':
+      return `<svg x="-10" y="-10" ${props}><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>`;
+    case 'globe':
+      return `<svg x="-10" y="-10" ${props}><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg>`;
+    case 'code':
+      return `<svg x="-10" y="-10" ${props}><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`;
+    case 'server':
+      return `<svg x="-10" y="-10" ${props}><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><circle cx="7" cy="6.5" r="1" fill="${color}"/><circle cx="7" cy="17.5" r="1" fill="${color}"/></svg>`;
+    case 'archive':
+      return `<svg x="-10" y="-10" ${props}><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.66 3.58 3 8 3s8-1.34 8-3V6"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/></svg>`;
+    case 'database':
+      return `<svg x="-10" y="-10" ${props}><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/><path d="M12 12v7" opacity="0.5"/></svg>`;
+    default:
+      return '';
+  }
+}
+
+function makeCurvePath(p1, p2, bend = 0, radiusStart = 32, radiusEnd = 34) {
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const ux = dx / dist;
+  const uy = dy / dist;
+
+  const sx = p1.x + ux * radiusStart;
+  const sy = p1.y + uy * radiusStart;
+  const ex = p2.x - ux * radiusEnd;
+  const ey = p2.y - uy * radiusEnd;
+
+  const mx = (sx + ex) / 2 - uy * bend;
+  const my = (sy + ey) / 2 + ux * bend;
+
+  return {
+    d: `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`,
+    lx: (sx + 2 * mx + ex) / 4,
+    ly: (sy + 2 * my + ey) / 4
+  };
+}
+
+function renderGraph() {
+  const edgesLayer = document.getElementById('edgesLayer');
+  const andGateLayer = document.getElementById('andGateLayer');
+  const blastLayer = document.getElementById('blastLayer');
+  const nodesLayer = document.getElementById('nodesLayer');
+
+  const allEdges = getAllEdges();
+  const filteredPaths = getFilteredPaths();
+  const activePaths = getActivePaths();
+  const selectedPath = filteredPaths.find(p => p.id === state.selectedPathId) || null;
+  const blast = state.viewMode === 'blast' ? computeBlastRadius(state.blastOriginId) : null;
+
+  // Determine which edges belong to active paths
+  const activeEdgeSet = new Set();
+  activePaths.forEach(p => p.edgeIds.forEach(eid => activeEdgeSet.add(eid)));
+
+  const selectedEdgeSet = new Set(selectedPath ? selectedPath.edgeIds : []);
+  const selectedNodeSet = new Set(selectedPath ? selectedPath.chain : []);
+
+  // Show AND-gate only when targetMode === 'any' (Path #3 is in scope)
+  const showAndGate = state.targetMode === 'any';
+  const p3Broken = state.fixes.ops_enc;
+
+  // ---- 1. RENDER EDGES ----
+  let edgesHtml = '';
+  allEdges.forEach((edge, idx) => {
+    if ((edge.isAndInput || edge.isAndOutput) && !showAndGate) return;
+
+    const p1 = getNodeById(edge.from);
+    const p2 = getNodeById(edge.to);
+    if (!p1 || !p2) return;
+
+    const rStart = edge.from === 'AND' ? 24 : 33;
+    const rEnd = edge.to === 'AND' ? 24 : (edge.to === 'db' ? 39 : 35);
+
+    // Slight curve for cleaner visual separation
+    let bend = 0;
+    if (edge.id === 'e_ws_app') bend = -12;
+    if (edge.id === 'e_app_bak') bend = -14;
+    if (edge.id === 'e_app_db_jury') bend = -18;
+    if (edge.id === 'e_dev_and') bend = 16;
+    if (edge.id === 'e_app_and') bend = -12;
+    if (edge.isManual) bend = 26 + (idx % 3) * 14;
+
+    const geom = makeCurvePath(p1, p2, bend, rStart, rEnd);
+    const broken = isEdgeBroken(edge) || ((edge.isAndInput || edge.isAndOutput) && p3Broken);
+
+    let stroke = '#334155';
+    let strokeWidth = 2;
+    let opacity = 0.72;
+    let marker = 'url(#arrow-muted)';
+    let dashArray = edge.isManual ? '6 5' : (edge.isAndInput ? '5 4' : 'none');
+    let showFlow = false;
+    let flowColor = '#22d3ee';
+    let filterAttr = '';
+
+    if (state.viewMode === 'blast') {
+      const fromInBlast = edge.from === blast.originId || blast.hop1.has(edge.from);
+      const toInBlast = blast.hop1.has(edge.to) || blast.hop2.has(edge.to);
+      if (!broken && fromInBlast && toInBlast) {
+        const isHop1 = edge.from === blast.originId;
+        stroke = isHop1 ? '#f59e0b' : '#f43f5e';
+        strokeWidth = 2.6;
+        opacity = 0.95;
+        marker = isHop1 ? 'url(#arrow-amber)' : 'url(#arrow-crimson)';
+        showFlow = true;
+        flowColor = stroke;
+      } else {
+        opacity = broken ? 0.16 : 0.22;
+      }
+    } else {
+      // Paths Mode
+      if (broken) {
+        stroke = '#10b981';
+        strokeWidth = 1.8;
+        dashArray = '4 6';
+        opacity = selectedPath && !selectedEdgeSet.has(edge.id) ? 0.12 : 0.42;
+        marker = 'url(#arrow-broken)';
+      } else if (selectedPath) {
+        if (selectedEdgeSet.has(edge.id)) {
+          stroke = edge.isManual ? '#a855f7' : (edge.isAndInput || edge.isAndOutput ? '#f59e0b' : '#f43f5e');
+          strokeWidth = 3.2;
+          opacity = 1;
+          marker = edge.isManual ? 'url(#arrow-violet)' : (edge.isAndInput || edge.isAndOutput ? 'url(#arrow-amber)' : 'url(#arrow-crimson)');
+          showFlow = true;
+          flowColor = edge.isManual ? '#e9d5ff' : (edge.isAndInput || edge.isAndOutput ? '#fde68a' : '#fda4af');
+          filterAttr = edge.isAndInput || edge.isAndOutput ? 'filter="url(#glowAmber)"' : 'filter="url(#glowCrimson)"';
+        } else {
+          opacity = 0.14;
+        }
+      } else {
+        // Overview mode
+        if (edge.isManual) {
+          stroke = '#a855f7';
+          strokeWidth = 2.4;
+          opacity = 0.92;
+          marker = 'url(#arrow-violet)';
+          showFlow = true;
+          flowColor = '#d8b4fe';
+        } else if (edge.isJury) {
+          stroke = '#f43f5e';
+          strokeWidth = 3.2;
+          opacity = 1;
+          marker = 'url(#arrow-crimson)';
+          showFlow = true;
+          flowColor = '#fde047';
+          filterAttr = 'filter="url(#glowCrimson)"';
+        } else if (activeEdgeSet.has(edge.id)) {
+          const isOnlyAnd = edge.isAndInput || edge.isAndOutput;
+          stroke = isOnlyAnd ? '#f59e0b' : '#f43f5e';
+          strokeWidth = 2.5;
+          opacity = 0.9;
+          marker = isOnlyAnd ? 'url(#arrow-amber)' : 'url(#arrow-crimson)';
+          showFlow = true;
+          flowColor = isOnlyAnd ? '#fde68a' : '#fda4af';
+        } else {
+          opacity = 0.25;
+        }
+      }
+    }
+
+    edgesHtml += `<g opacity="${opacity}">`;
+    edgesHtml += `<path class="edge-path" d="${geom.d}" stroke="${stroke}" stroke-width="${strokeWidth}" ${dashArray !== 'none' ? `stroke-dasharray="${dashArray}"` : ''} marker-end="${marker}" ${filterAttr} />`;
+
+    if (showFlow) {
+      edgesHtml += `<path class="edge-flow ${selectedPath || edge.isJury ? 'fast' : ''}" d="${geom.d}" stroke="${flowColor}" stroke-width="${strokeWidth + 0.4}" />`;
+    }
+
+    // Broken shield badge on cut edges
+    if (broken && edge.fixId) {
+      edgesHtml += `
+        <g transform="translate(${geom.lx.toFixed(1)}, ${geom.ly.toFixed(1)})">
+          <rect x="-34" y="-11" width="68" height="22" rx="11" fill="#06281e" stroke="#10b981" stroke-width="1.2" />
+          <text x="0" y="3.5" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="700">РАЗРЫВ ✓</text>
+        </g>`;
+    } else if (opacity > 0.35) {
+      // Edge label pill
+      const labelText = edge.isManual ? `${edge.label} · ВРУЧНУЮ` : edge.label;
+      const pillW = Math.max(76, labelText.length * 6.1 + 14);
+      const pillStroke = edge.isManual ? 'rgba(168,85,247,0.55)' : (edge.isJury ? 'rgba(244,63,94,0.75)' : (edge.businessLocked ? 'rgba(245,158,11,0.45)' : 'rgba(148,163,184,0.22)'));
+      const textFill = edge.isManual ? '#e9d5ff' : (edge.isJury ? '#fecdd3' : (edge.businessLocked ? '#fde68a' : '#cbd5e1'));
+      edgesHtml += `
+        <g transform="translate(${geom.lx.toFixed(1)}, ${(geom.ly - 2).toFixed(1)})">
+          <rect x="${(-pillW/2).toFixed(1)}" y="-10" width="${pillW.toFixed(1)}" height="20" rx="6" fill="rgba(8, 13, 25, 0.92)" stroke="${pillStroke}" stroke-width="1" />
+          <text x="0" y="3.5" text-anchor="middle" fill="${textFill}" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="500">${escapeHtml(labelText)}</text>
+        </g>`;
+    }
+    edgesHtml += `</g>`;
+  });
+  edgesLayer.innerHTML = edgesHtml;
+
+  // ---- 2. RENDER AND-GATE JUNCTION ----
+  if (showAndGate) {
+    const andOpacity = state.viewMode === 'blast' ? 0.22 : (p3Broken ? 0.35 : (selectedPath && selectedPath.id !== 'p3' ? 0.16 : 1));
+    const andStroke = p3Broken ? '#10b981' : '#f59e0b';
+    const andFill = p3Broken ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.18)';
+    andGateLayer.innerHTML = `
+      <g transform="translate(${state.andGate.x}, ${state.andGate.y})" opacity="${andOpacity}" style="cursor:pointer;" onclick="selectPath('p3')">
+        <polygon points="0,-24 28,0 0,24 -28,0" fill="#0b1120" stroke="${andStroke}" stroke-width="2" ${!p3Broken ? 'filter="url(#glowAmber)"' : ''} />
+        <polygon points="0,-20 23,0 0,20 -23,0" fill="${andFill}" />
+        <text x="0" y="4" text-anchor="middle" fill="${p3Broken ? '#34d399' : '#fde68a'}" font-family="Inter, sans-serif" font-size="12" font-weight="800">И</text>
+        <text x="0" y="38" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="9.5">ключ с dev + сеть с app</text>
+      </g>`;
+  } else {
+    andGateLayer.innerHTML = '';
+  }
+
+  // ---- 3. RENDER BLAST WAVES ----
+  if (state.viewMode === 'blast' && blast) {
+    const originNode = getNodeById(blast.originId);
+    blastLayer.innerHTML = `
+      <g transform="translate(${originNode.x}, ${originNode.y})">
+        <circle r="38" fill="none" stroke="#f59e0b" stroke-width="2" class="blast-wave" />
+        <circle r="38" fill="none" stroke="#f43f5e" stroke-width="1.5" class="blast-wave" style="animation-delay:0.85s;" />
+      </g>`;
+  } else {
+    blastLayer.innerHTML = '';
+  }
+
+  // ---- 4. RENDER NODES ----
+  let nodesHtml = '';
+  const allSafe = activePaths.length === 0;
+
+  state.nodes.forEach(node => {
+    const isCritical = !!node.critical;
+    const isStart = node.id === 'ws';
+    const isScanning = state.scanningNodeId === node.id;
+
+    let ringColor = '#22d3ee';
+    let bgFill = '#0f172a';
+    let iconColor = '#38bdf8';
+    let opacity = 1;
+    let badgeText = '';
+    let badgeColor = '';
+    let filterAttr = '';
+
+    if (state.viewMode === 'blast' && blast) {
+      if (node.id === blast.originId) {
+        ringColor = '#f59e0b';
+        iconColor = '#fbbf24';
+        bgFill = '#221808';
+        badgeText = 'СТАРТ';
+        badgeColor = '#f59e0b';
+        filterAttr = 'filter="url(#glowAmber)"';
+      } else if (blast.hop1.has(node.id)) {
+        ringColor = '#f59e0b';
+        iconColor = '#fcd34d';
+        bgFill = '#1e150a';
+        badgeText = '1 ШАГ';
+        badgeColor = '#f59e0b';
+      } else if (blast.hop2.has(node.id)) {
+        ringColor = '#f43f5e';
+        iconColor = '#fb7185';
+        bgFill = '#240b14';
+        badgeText = '2 ШАГА';
+        badgeColor = '#f43f5e';
+      } else {
+        ringColor = '#334155';
+        iconColor = '#64748b';
+        opacity = 0.35;
+      }
+    } else {
+      if (isCritical) {
+        if (allSafe) {
+          ringColor = '#10b981';
+          iconColor = '#34d399';
+          bgFill = '#072219';
+          badgeText = 'ЗАЩИЩЁН';
+          badgeColor = '#10b981';
+          filterAttr = 'filter="url(#glowEmerald)"';
+        } else {
+          ringColor = '#f43f5e';
+          iconColor = '#fb7185';
+          bgFill = '#270a15';
+          badgeText = 'ЦЕЛЬ · КРИТИЧНО';
+          badgeColor = '#f43f5e';
+          filterAttr = 'filter="url(#glowCrimson)"';
+        }
+      } else if (isStart) {
+        ringColor = '#22d3ee';
+        iconColor = '#22d3ee';
+        bgFill = '#08202c';
+        badgeText = 'СТАРТ';
+        badgeColor = '#22d3ee';
+        filterAttr = 'filter="url(#glowCyan)"';
+      } else if (node.subnets.length === 2) {
+        ringColor = '#f59e0b';
+        iconColor = '#fbbf24';
+        bgFill = '#1d160b';
+      }
+
+      if (selectedPath && !selectedNodeSet.has(node.id)) {
+        opacity = 0.25;
+      }
+    }
+
+    const r = isCritical ? 34 : 29;
+    const isSelectedNode = state.selectedNodeId === node.id;
+
+    nodesHtml += `
+      <g class="node-group" data-node-id="${node.id}" transform="translate(${node.x}, ${node.y})" opacity="${opacity}">
+        ${isCritical && !allSafe && state.viewMode === 'paths' ? `<circle r="${r + 4}" fill="none" stroke="#f43f5e" stroke-width="1.6" class="pulse-ring" />` : ''}
+        ${isScanning ? `<circle r="${r + 9}" fill="none" stroke="#22d3ee" stroke-width="2.4" stroke-dasharray="14 8" class="scan-ring" />` : ''}
+        ${isSelectedNode ? `<circle r="${r + 6}" fill="none" stroke="#22d3ee" stroke-width="1.6" stroke-dasharray="4 3" />` : ''}
+
+        <!-- Node Body -->
+        <circle class="node-body" r="${r}" fill="${bgFill}" stroke="${ringColor}" stroke-width="${isCritical ? 2.6 : 2}" ${filterAttr} />
+        <circle r="${r - 5}" fill="none" stroke="${ringColor}" stroke-opacity="0.22" stroke-width="1" />
+
+        <!-- Icon -->
+        ${getNodeIconSvg(node.icon, iconColor)}
+
+        <!-- Top Status Pill -->
+        ${badgeText ? `
+          <g transform="translate(0, ${-r - 12})">
+            <rect x="${-(badgeText.length * 3.4 + 10)}" y="-9" width="${badgeText.length * 6.8 + 20}" height="17" rx="8.5" fill="rgba(6,9,17,0.94)" stroke="${badgeColor}" stroke-width="1.1" />
+            <text x="0" y="3" text-anchor="middle" fill="${badgeColor}" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700">${badgeText}</text>
+          </g>` : ''}
+
+        <!-- Name & Subtitle below node -->
+        <g transform="translate(0, ${r + 17})">
+          <text x="0" y="0" text-anchor="middle" fill="#f8fafc" font-family="JetBrains Mono, monospace" font-size="13" font-weight="700">${node.name}</text>
+          <text x="0" y="14" text-anchor="middle" fill="#94a3b8" font-family="Inter, sans-serif" font-size="10.5" font-weight="500">${node.title}</text>
+          <text x="0" y="27" text-anchor="middle" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="9.5">${node.role}</text>
+        </g>
+      </g>`;
+  });
+
+  nodesLayer.innerHTML = nodesHtml;
+  attachNodeDragHandlers();
+}
+
+// ==================== RENDERING: RIGHT PANEL (PATHS) ====================
+function renderPathsPanel() {
+  const container = document.getElementById('pathsListContainer');
+  const filteredPaths = getFilteredPaths();
+  const activePaths = getActivePaths();
+
+  document.getElementById('btnClearSelection').style.display = state.selectedPathId ? 'inline-flex' : 'none';
+
+  // Update target chips
+  const allPaths = getAllPaths();
+  const anyActive = allPaths.filter(p => !isPathBroken(p)).length;
+  const rootActive = allPaths.filter(p => p.isRoot && !isPathBroken(p)).length;
+  document.getElementById('chipTargetAny').textContent = anyActive;
+  document.getElementById('chipTargetRoot').textContent = rootActive;
+
+  // Update KPI cards
+  const kpiCard = document.getElementById('kpiPathsCard');
+  const kpiVal = document.getElementById('kpiActivePaths');
+  const kpiSub = document.getElementById('kpiPathsSub');
+  kpiVal.textContent = activePaths.length;
+  kpiSub.textContent = `из ${filteredPaths.length} в выбранной цели`;
+
+  if (activePaths.length === 0) {
+    kpiCard.classList.remove('danger');
+    kpiCard.classList.add('safe');
+    kpiVal.style.color = 'var(--emerald)';
+  } else {
+    kpiCard.classList.remove('safe');
+    kpiCard.classList.add('danger');
+    kpiVal.style.color = 'var(--crimson)';
+  }
+
+  const maxEase = activePaths.length ? Math.max(...activePaths.map(p => p.ease)) : 0;
+  document.getElementById('kpiMaxEase').textContent = `${maxEase}%`;
+  document.getElementById('kpiMaxEase').style.color = maxEase >= 20 ? 'var(--crimson)' : (maxEase > 0 ? 'var(--amber)' : 'var(--emerald)');
+  document.getElementById('kpiEaseSub').textContent = maxEase >= 20 ? 'критичный риск' : (maxEase > 0 ? 'умеренный риск' : 'угроза снята');
+
+  // Update fix cards impact & counter
+  const fixedCount = (state.fixes.dbkey ? 1 : 0) + (state.fixes.ops_enc ? 1 : 0) + (state.juryState === 'found' && state.fixes.leaked ? 1 : 0);
+  const totalFixes = state.juryState === 'found' ? 3 : 2;
+  document.getElementById('fixCounterBadge').textContent = `${fixedCount} / ${totalFixes} выбрано`;
+
+  const totalScope = filteredPaths.length;
+  document.getElementById('impact_dbkey').textContent = state.fixes.dbkey ? 'Разорвано: 2 пути ✓' : `Рвёт 2 из ${totalScope} путей`;
+  document.getElementById('impact_ops_enc').textContent = state.targetMode === 'root'
+    ? 'Не влияет на root@db'
+    : (state.fixes.ops_enc ? 'Разорвано: 1 путь ✓' : `Рвёт 1 из ${totalScope} путей`);
+
+  // Render path cards
+  if (filteredPaths.length === 0) {
+    container.innerHTML = `<div style="padding:20px;text-align:center;color:var(--text-muted);">Нет путей для выбранной цели.</div>`;
+    return;
+  }
+
+  let html = '';
+  if (activePaths.length === 0) {
+    html += `
+      <div style="padding:12px;border-radius:10px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.4);color:#34d399;font-size:12px;font-weight:600;display:flex;align-items:center;gap:8px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+        Все пути до db перекрыты! Нажмите «Применить на живой сети» слева для подтверждения.
+      </div>`;
+  }
+
+  filteredPaths.forEach(p => {
+    const broken = isPathBroken(p);
+    const selected = state.selectedPathId === p.id;
+    const easeClass = broken ? 'ease-broken' : (p.ease >= 20 ? 'ease-high' : (p.ease >= 10 ? 'ease-med' : 'ease-low'));
+
+    const chainHtml = p.chain.map((c, i) => {
+      const arrow = i < p.chain.length - 1 ? `<span style="color:var(--text-muted);">→</span>` : '';
+      if (c === 'И') return `<span class="chain-and">И</span>${arrow}`;
+      return `<span class="chain-node ${c === 'db' ? 'crit' : ''}">${c}</span>${arrow}`;
+    }).join('');
+
+    const stepsHtml = p.steps.map((s, idx) => `
+      <div class="step-item">
+        <div class="step-num">${idx + 1}</div>
+        <div class="step-body">
+          <div class="step-title">
+            <span>${escapeHtml(s.title)}</span>
+            <span class="mono-badge ${s.tag === 'ВРУЧНУЮ' ? 'badge-manual' : 'badge-auto'}">${s.tag}</span>
+          </div>
+          <div class="step-evidence">${escapeHtml(s.evidence)}</div>
+        </div>
+      </div>`).join('');
+
+    html += `
+      <div class="path-card ${selected ? 'selected' : ''} ${broken ? 'broken' : ''} ${p.isJury && !broken ? 'new-jury' : ''}" onclick="selectPath('${p.id}')">
+        <div class="path-header">
+          <div class="path-name">
+            <span>${escapeHtml(p.name)}</span>
+            ${p.isJury ? `<span class="mono-badge badge-new">НОВЫЙ</span>` : ''}
+            <span class="mono-badge ${p.source === 'ВРУЧНУЮ' ? 'badge-manual' : 'badge-auto'}">${p.source}</span>
+          </div>
+          <span class="ease-pill ${easeClass}" title="Оценка лёгкости пути">${p.ease}%</span>
+        </div>
+
+        <div class="path-chain">${chainHtml}</div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-muted);">
+          <span>Цель: <code style="font-family:var(--font-mono);color:${p.isRoot ? '#fda4af' : '#fcd34d'};">${p.targetAccount}</code></span>
+          <span style="color:${broken ? 'var(--emerald)' : 'var(--text-secondary)'};font-weight:600;">
+            ${broken ? '✓ Путь разорван' : (selected ? 'Скрыть шаги ▲' : 'Разбор и улики ▼')}
+          </span>
+        </div>
+
+        <div class="path-steps">${stepsHtml}</div>
+      </div>`;
+  });
+
+  container.innerHTML = html;
+}
+
+function renderBlastHud() {
+  const hud = document.getElementById('blastHud');
+  const inspector = document.getElementById('nodeInspector');
+  if (state.viewMode !== 'blast') {
+    hud.classList.remove('show');
+    return;
+  }
+  inspector.classList.remove('show');
+  hud.classList.add('show');
+
+  const blast = computeBlastRadius(state.blastOriginId);
+  document.getElementById('blastOriginBadge').textContent = `Старт: ${blast.originId}`;
+  document.getElementById('blastHop1Count').textContent = blast.hop1.size;
+  document.getElementById('blastHop2Count').textContent = blast.hop2.size;
+  document.getElementById('blastPercent').textContent = `${blast.pct}%`;
+  document.getElementById('blastNodesSummary').textContent = `${blast.totalAffected} из ${state.nodes.length} узлов`;
+  document.getElementById('blastBarFill').style.width = `${blast.pct}%`;
+}
+
+function renderNodeInspector() {
+  const el = document.getElementById('nodeInspector');
+  if (state.viewMode !== 'paths' || !state.selectedNodeId) {
+    el.classList.remove('show');
+    return;
+  }
+  const node = getNodeById(state.selectedNodeId);
+  if (!node) return;
+
+  el.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span style="font-family:var(--font-mono);font-weight:700;font-size:14px;color:var(--cyan);">${node.name}</span>
+        <span style="font-weight:600;color:var(--text-primary);">${node.title}</span>
+      </div>
+      <button class="btn btn-ghost" onclick="closeNodeInspector()" style="padding:2px 6px;">✕</button>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <span class="mono-badge">${node.ip}</span>
+      ${node.subnets.map(s => `<span class="mono-badge" style="color:${s==='CORE'?'#fda4af':'#7dd3fc'};">${s}</span>`).join('')}
+    </div>
+    <div style="font-size:11.5px;color:var(--text-secondary);">${node.summary}</div>
+    <div style="display:flex;flex-direction:column;gap:4px;">
+      <div style="font-size:10.5px;text-transform:uppercase;color:var(--text-muted);font-weight:600;">Найденные улики и учётки</div>
+      ${node.artifacts.map(a => `<div class="step-evidence">${escapeHtml(a)}</div>`).join('')}
+    </div>
+    <button class="btn" style="margin-top:2px;width:100%;border-color:rgba(245,158,11,0.4);color:#fde68a;" onclick="launchBlastFromNode('${node.id}')">
+      Запустить «Волну захвата» от ${node.name}
+    </button>
+  `;
+  el.classList.add('show');
+}
+
+function renderManualList() {
+  const sec = document.getElementById('manualFactsSection');
+  const list = document.getElementById('manualFactsList');
+  if (state.manualEdges.length === 0) {
+    sec.style.display = 'none';
+    return;
+  }
+  sec.style.display = 'flex';
+  list.innerHTML = state.manualEdges.map(m => `
+    <div class="manual-list-item">
+      <div>
+        <div style="font-family:var(--font-mono);color:#e9d5ff;font-weight:600;">${m.from} → ${m.to}</div>
+        <div style="color:var(--text-secondary);font-size:11px;">${escapeHtml(m.label)}</div>
+      </div>
+      <button class="btn btn-ghost" onclick="removeManualFact('${m.id}')" title="Удалить факт" style="color:#fda4af;">✕</button>
+    </div>
+  `).join('');
+}
+
+function renderAll() {
+  renderGraph();
+  renderPathsPanel();
+  renderBlastHud();
+  renderNodeInspector();
+  renderManualList();
+}
+
+// ==================== INTERACTIVE ACTIONS ====================
+function setTargetMode(mode) {
+  state.targetMode = mode;
+  document.getElementById('btnTargetAny').classList.toggle('active', mode === 'any');
+  document.getElementById('btnTargetRoot').classList.toggle('active', mode === 'root');
+
+  // Clear selection if selected path is no longer in scope
+  if (state.selectedPathId && !getFilteredPaths().some(p => p.id === state.selectedPathId)) {
+    state.selectedPathId = null;
+  }
+  renderAll();
+}
+
+function setViewMode(mode) {
+  state.viewMode = mode;
+  document.getElementById('btnModePaths').classList.toggle('active', mode === 'paths');
+  document.getElementById('btnModeBlast').classList.toggle('active-blast', mode === 'blast');
+
+  const hintText = document.getElementById('modeHintText');
+  if (mode === 'blast') {
+    hintText.textContent = 'Режим «Волна захвата»: кликните по любому узлу для оценки радиуса поражения';
+    state.selectedPathId = null;
+    state.selectedNodeId = null;
+  } else {
+    hintText.textContent = 'Кликните путь справа для разбора · Узлы можно перетаскивать';
+  }
+  renderAll();
+}
+
+function selectPath(pathId) {
+  if (state.viewMode === 'blast') {
+    setViewMode('paths');
+  }
+  state.selectedPathId = (state.selectedPathId === pathId) ? null : pathId;
+  renderAll();
+}
+
+function toggleFix(fixKey) {
+  state.fixes[fixKey] = !state.fixes[fixKey];
+
+  const card = document.getElementById(`fixCard_${fixKey}`);
+  const check = document.getElementById(`check_${fixKey}`);
+  if (card && check) {
+    card.classList.toggle('checked', state.fixes[fixKey]);
+    check.innerHTML = state.fixes[fixKey]
+      ? `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#060911" stroke-width="3.2"><polyline points="20 6 9 17 4 12"/></svg>`
+      : '';
+  }
+
+  // Hide previous verification banner until re-verified
+  const banner = document.getElementById('verifyStatusBanner');
+  banner.className = 'verify-status';
+  banner.innerHTML = '';
+
+  renderAll();
+}
+
+function triggerBusinessLockNotice() {
+  const card = document.getElementById('lockedBusinessCard');
+  card.classList.remove('shake');
+  void card.offsetWidth;
+  card.classList.add('shake');
+  showToast('🔒 Ограничение бизнеса: порт web:8080 нельзя отключать — используйте разрыв глубже по цепи.');
+}
+
+function runLiveVerification() {
+  if (state.isVerifying) return;
+  state.isVerifying = true;
+
+  const btn = document.getElementById('btnVerifyLive');
+  const banner = document.getElementById('verifyStatusBanner');
+  btn.disabled = true;
+
+  banner.className = 'verify-status show scanning';
+  banner.innerHTML = `<span>⏳ Применяем исправления и пересканируем 6 узлов...</span>`;
+
+  const scanOrder = ['ws', 'web', 'dev', 'app', 'bak', 'db'];
+  let i = 0;
+
+  const stepInterval = setInterval(() => {
+    if (i < scanOrder.length) {
+      state.scanningNodeId = scanOrder[i];
+      banner.innerHTML = `<span>🔍 Проверка узла <b style="font-family:var(--font-mono);">${scanOrder[i]}</b> (${i + 1}/6)...</span>`;
+      renderGraph();
+      i++;
+    } else {
+      clearInterval(stepInterval);
+      state.scanningNodeId = null;
+      state.isVerifying = false;
+      btn.disabled = false;
+
+      const remaining = getActivePaths().length;
+      if (remaining === 0) {
+        banner.className = 'verify-status show verified-zero';
+        banner.innerHTML = `
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="flex-shrink:0;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <span>Подтверждено живой проверкой: путей 0</span>`;
+        showToast('✓ Живая проверка завершена: все пути атаки до db перекрыты!');
+      } else {
+        banner.className = 'verify-status show verified-warn';
+        banner.innerHTML = `<span>⚠ Подтверждено живой проверкой: осталось активных путей — ${remaining}</span>`;
+        showToast(`Проверка завершена: осталось ${remaining} активных путей до db.`);
+      }
+      renderAll();
+    }
+  }, 240);
+}
+
+// ==================== JURY TEST (LIVE STOPWATCH + NEW HOLE) ====================
+function startJuryTest() {
+  if (state.juryState === 'scanning') return;
+  if (state.juryState === 'found') {
+    showToast('Новая дыра уже обнаружена. Нажмите «Сбросить стенд», чтобы повторить тест.');
+    return;
+  }
+
+  state.juryState = 'scanning';
+  state.juryStartTime = performance.now();
+
+  const banner = document.getElementById('juryBanner');
+  const titleEl = document.getElementById('juryStatusTitle');
+  const textEl = document.getElementById('juryStatusText');
+  const timerEl = document.getElementById('juryTimerValue');
+  const btn = document.getElementById('btnJuryTest');
+
+  btn.disabled = true;
+  banner.className = 'jury-banner show';
+  titleEl.textContent = 'Тест жюри · Живой пересчёт графа';
+  textEl.textContent = 'Подброшена новая дыра... Ищем изменения на узлах сети';
+
+  const scanNodes = ['ws', 'web', 'dev', 'bak', 'app', 'db'];
+  let scanIdx = 0;
+
+  state.juryTimerInterval = setInterval(() => {
+    const elapsedSec = (performance.now() - state.juryStartTime) / 1000;
+    timerEl.textContent = `00:0${elapsedSec.toFixed(1)}`;
+
+    // Animate node scan
+    const nextIdx = Math.floor(elapsedSec / 0.45) % scanNodes.length;
+    if (nextIdx !== scanIdx) {
+      scanIdx = nextIdx;
+      state.scanningNodeId = scanNodes[scanIdx];
+      renderGraph();
+    }
+
+    if (elapsedSec >= 2.8) {
+      clearInterval(state.juryTimerInterval);
+      state.juryTimerInterval = null;
+      state.scanningNodeId = null;
+      state.juryState = 'found';
+      btn.disabled = false;
+
+      timerEl.textContent = '00:02.8';
+      banner.className = 'jury-banner show found';
+      titleEl.textContent = 'Новый путь найден за 2.8 сек (< 2 мин)!';
+      textEl.textContent = 'Обнаружен ключ /tmp/leaked_key на app → прямой доступ root@db';
+
+      // Show dynamic fix card
+      document.getElementById('fixCard_leaked').style.display = 'flex';
+      // Clear verified banner since a new hole appeared
+      document.getElementById('verifyStatusBanner').className = 'verify-status';
+
+      // Switch to paths mode and highlight the newly discovered path
+      state.viewMode = 'paths';
+      document.getElementById('btnModePaths').classList.add('active');
+      document.getElementById('btnModeBlast').classList.remove('active-blast');
+      state.selectedPathId = 'p_jury';
+
+      renderAll();
+      showToast('⚡ Новый путь атаки найден за 2.8 сек: /tmp/leaked_key на app → root@db!');
+    }
+  }, 50);
+}
+
+function resetStand() {
+  if (state.juryTimerInterval) {
+    clearInterval(state.juryTimerInterval);
+    state.juryTimerInterval = null;
+  }
+  state.nodes = JSON.parse(JSON.stringify(INITIAL_NODES));
+  state.andGate = { ...INITIAL_AND_GATE };
+  state.targetMode = 'any';
+  state.viewMode = 'paths';
+  state.selectedPathId = null;
+  state.selectedNodeId = null;
+  state.blastOriginId = 'ws';
+  state.fixes = { dbkey: false, ops_enc: false, leaked: false };
+  state.juryState = 'idle';
+  state.manualEdges = [];
+  state.scanningNodeId = null;
+  state.isVerifying = false;
+  state.camera = { x: 0, y: 0, scale: 1 };
+
+  // Reset DOM controls
+  document.getElementById('btnTargetAny').classList.add('active');
+  document.getElementById('btnTargetRoot').classList.remove('active');
+  document.getElementById('btnModePaths').classList.add('active');
+  document.getElementById('btnModeBlast').classList.remove('active-blast');
+  document.getElementById('juryBanner').className = 'jury-banner';
+  document.getElementById('btnJuryTest').disabled = false;
+  document.getElementById('fixCard_leaked').style.display = 'none';
+  document.getElementById('verifyStatusBanner').className = 'verify-status';
+  document.getElementById('modeHintText').textContent = 'Кликните путь справа для разбора · Узлы можно перетаскивать';
+
+  ['dbkey', 'ops_enc', 'leaked'].forEach(k => {
+    const c = document.getElementById(`fixCard_${k}`);
+    const ch = document.getElementById(`check_${k}`);
+    if (c) c.classList.remove('checked');
+    if (ch) ch.innerHTML = '';
+  });
+
+  applyCameraTransform();
+  renderAll();
+  showToast('Стенд сброшен в исходное состояние.');
+}
+
+// ==================== MANUAL FACT MODAL ====================
+function openManualModal() {
+  document.getElementById('manualModalBackdrop').classList.add('open');
+}
+
+function closeManualModal() {
+  document.getElementById('manualModalBackdrop').classList.remove('open');
+}
+
+function submitManualFact() {
+  const from = document.getElementById('manualFrom').value;
+  const to = document.getElementById('manualTo').value;
+  const label = document.getElementById('manualLabel').value.trim() || 'Ручная связь';
+  const evidence = document.getElementById('manualEvidence').value.trim() || 'Добавлено аналитиком';
+  const ease = Math.max(1, Math.min(95, parseInt(document.getElementById('manualEase').value, 10) || 12));
+
+  if (from === to) {
+    showToast('Выберите разные узлы «Откуда» и «Куда».');
+    return;
+  }
+
+  const id = 'm_' + Date.now();
+  const pathId = to === 'db' ? 'pm_' + Date.now() : null;
+
+  state.manualEdges.push({ id, pathId, from, to, label, evidence, ease, source: 'ВРУЧНУЮ' });
+  closeManualModal();
+  if (pathId) {
+    state.selectedPathId = pathId;
+  }
+  renderAll();
+  showToast(`✓ Ручной факт добавлен: ${from} → ${to} (${label})`);
+}
+
+function removeManualFact(id) {
+  state.manualEdges = state.manualEdges.filter(m => m.id !== id);
+  state.selectedPathId = null;
+  renderAll();
+  showToast('Ручной факт удалён с карты.');
+}
+
+// ==================== NODE INTERACTION, DRAG, PAN & ZOOM ====================
+function closeNodeInspector() {
+  state.selectedNodeId = null;
+  renderAll();
+}
+
+function launchBlastFromNode(nodeId) {
+  state.blastOriginId = nodeId;
+  setViewMode('blast');
+}
+
+function getSvgPoint(evt) {
+  const svg = document.getElementById('tacticalSvg');
+  const pt = svg.createSVGPoint();
+  pt.x = evt.clientX;
+  pt.y = evt.clientY;
+  const ctm = document.getElementById('viewportGroup').getScreenCTM();
+  return ctm ? pt.matrixTransform(ctm.inverse()) : { x: 0, y: 0 };
+}
+
+let dragNode = null;
+let dragOffset = { x: 0, y: 0 };
+let dragMoved = false;
+
+function attachNodeDragHandlers() {
+  document.querySelectorAll('.node-group').forEach(g => {
+    g.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      const id = g.getAttribute('data-node-id');
+      const node = getNodeById(id);
+      if (!node) return;
+      const pt = getSvgPoint(e);
+      dragNode = node;
+      dragOffset = { x: node.x - pt.x, y: node.y - pt.y };
+      dragMoved = false;
+    });
+  });
+}
+
+// Pan & Drag listeners on stage
+const canvasStage = document.getElementById('canvasStage');
+let isPanning = false;
+let panStart = { x: 0, y: 0 };
+
+canvasStage.addEventListener('pointerdown', (e) => {
+  if (e.target.closest('.node-group') || e.target.closest('.hud-pill') || e.target.closest('.blast-hud') || e.target.closest('.node-inspector') || e.target.closest('.canvas-controls') || e.target.closest('.jury-banner')) {
+    return;
+  }
+  isPanning = true;
+  canvasStage.classList.add('panning');
+  panStart = { x: e.clientX - state.camera.x, y: e.clientY - state.camera.y };
+});
+
+window.addEventListener('pointermove', (e) => {
+  if (dragNode) {
+    const pt = getSvgPoint(e);
+    const nx = Math.max(55, Math.min(865, pt.x + dragOffset.x));
+    const ny = Math.max(65, Math.min(495, pt.y + dragOffset.y));
+    if (Math.hypot(nx - dragNode.x, ny - dragNode.y) > 3) {
+      dragMoved = true;
+    }
+    dragNode.x = nx;
+    dragNode.y = ny;
+    renderGraph();
+  } else if (isPanning) {
+    state.camera.x = e.clientX - panStart.x;
+    state.camera.y = e.clientY - panStart.y;
+    applyCameraTransform();
+  }
+});
+
+window.addEventListener('pointerup', () => {
+  if (dragNode) {
+    const clickedId = dragNode.id;
+    const wasDrag = dragMoved;
+    dragNode = null;
+    if (!wasDrag) {
+      if (state.viewMode === 'blast') {
+        state.blastOriginId = clickedId;
+        renderAll();
+      } else {
+        state.selectedNodeId = (state.selectedNodeId === clickedId) ? null : clickedId;
+        renderAll();
+      }
+    }
+  }
+  if (isPanning) {
+    isPanning = false;
+    canvasStage.classList.remove('panning');
+  }
+});
+
+canvasStage.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const factor = e.deltaY < 0 ? 1.09 : 0.92;
+  zoomCanvas(factor);
+}, { passive: false });
+
+function zoomCanvas(factor) {
+  state.camera.scale = Math.max(0.65, Math.min(1.85, state.camera.scale * factor));
+  applyCameraTransform();
+}
+
+function resetCamera() {
+  state.camera = { x: 0, y: 0, scale: 1 };
+  state.nodes.forEach((n, idx) => {
+    n.x = INITIAL_NODES[idx].x;
+    n.y = INITIAL_NODES[idx].y;
+  });
+  applyCameraTransform();
+  renderGraph();
+}
+
+function applyCameraTransform() {
+  const g = document.getElementById('viewportGroup');
+  const cx = 460, cy = 280;
+  const { x, y, scale } = state.camera;
+  g.setAttribute('transform', `translate(${cx + x}, ${cy + y}) scale(${scale}) translate(${-cx}, ${-cy})`);
+}
+
+// ==================== UTILITIES ====================
+let toastTimeout = null;
+function showToast(msg) {
+  const el = document.getElementById('toastEl');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(() => el.classList.remove('show'), 3200);
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// Initial render
+renderAll();
+</script>
+</body>
+</html>
