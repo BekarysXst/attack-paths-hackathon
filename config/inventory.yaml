@@ -1,0 +1,208 @@
+# Конфигурация учебного стенда «Пути атаки в сети»
+# Основание: SPEC.md v1.0 (разделы 2, 2.2, 4, 8) и ARCH.md
+schema_version: "1.0.0"
+inventory_version: "1.0.0"
+rules_version: "1.0.0"
+
+lab:
+  id: "edu-stand-6"
+  name: "Учебный стенд (6 узлов, 3 сети)"
+  mode: "lab" # Явный режим: "lab" или "demo". Автопереключение запрещено.
+  auto_remediate: false # Жёсткий инвариант SPEC: автоматическое применение отсутствует.
+  start:
+    node_id: "ws"
+    privilege: "user"
+    label: "user@ws"
+
+timing:
+  report_interval_sec: 10
+  stale_after_sec: 30
+  active_poll_interval_ms: 1000
+  idle_poll_interval_ms: 5000
+  jury_round_limit_ms: 120000
+  jury_round_target_ms: 90000
+
+networks:
+  - id: "user"
+    name: "Пользовательская сеть (user)"
+    cidr: "172.29.0.0/24"
+    layer: "application"
+    included_in_model: true
+  - id: "core"
+    name: "Критичная сеть ядра (core)"
+    cidr: "172.30.0.0/24"
+    layer: "application"
+    included_in_model: true
+  - id: "mgmt"
+    name: "Служебная сеть управления (mgmt)"
+    cidr: "172.28.0.0/24"
+    layer: "management"
+    included_in_model: false
+
+nodes:
+  - id: "ws"
+    name: "Рабочее место"
+    role: "Рабочее место, исходное состояние"
+    agent_id: "agent-ws"
+    app_networks: ["user"]
+    mgmt_network: "mgmt"
+    addresses:
+      mgmt: "172.28.0.11"
+      user: "172.29.0.11"
+    is_start: true
+    is_critical_target: false
+  - id: "web"
+    name: "Веб-сервис"
+    role: "Учебный веб-сервис"
+    agent_id: "agent-web"
+    app_networks: ["user"]
+    mgmt_network: "mgmt"
+    addresses:
+      mgmt: "172.28.0.12"
+      user: "172.29.0.12"
+    is_start: false
+    is_critical_target: false
+  - id: "dev"
+    name: "Среда разработки"
+    role: "Среда разработки"
+    agent_id: "agent-dev"
+    app_networks: ["user"]
+    mgmt_network: "mgmt"
+    addresses:
+      mgmt: "172.28.0.13"
+      user: "172.29.0.13"
+    is_start: false
+    is_critical_target: false
+  - id: "app"
+    name: "Приложение"
+    role: "Приложение"
+    agent_id: "agent-app"
+    app_networks: ["user", "core"]
+    mgmt_network: "mgmt"
+    addresses:
+      mgmt: "172.28.0.14"
+      user: "172.29.0.14"
+      core: "172.30.0.14"
+    is_start: false
+    is_critical_target: false
+  - id: "bak"
+    name: "Резервное копирование"
+    role: "Резервное копирование"
+    agent_id: "agent-bak"
+    app_networks: ["user", "core"]
+    mgmt_network: "mgmt"
+    addresses:
+      mgmt: "172.28.0.15"
+      user: "172.29.0.15"
+      core: "172.30.0.15"
+    is_start: false
+    is_critical_target: false
+  - id: "db"
+    name: "Критичная база"
+    role: "Критичная база"
+    agent_id: "agent-db"
+    app_networks: ["core"]
+    mgmt_network: "mgmt"
+    addresses:
+      mgmt: "172.28.0.16"
+      core: "172.30.0.16"
+    is_start: false
+    is_critical_target: true
+
+goals:
+  - id: "db_any"
+    name: "Любой доступ к db"
+    description: "Основная цель: любой доступ к критичной базе db в рамках учебной модели"
+    target_node: "db"
+    access_level: "any"
+    is_default: true
+  - id: "db_admin"
+    name: "Административный доступ к db"
+    description: "Дополнительный режим: только административный доступ к критичной базе db"
+    target_node: "db"
+    access_level: "admin"
+    is_default: false
+
+working_operations:
+  - id: "web_health"
+    name: "Работоспособность веб-сервиса"
+    node_id: "web"
+    kind: "http_check"
+    description: "Веб-сервис возвращает корректный ответ на контрольный запрос к учебным данным"
+    endpoint: "http://172.28.0.12:8080/healthz"
+    depends_on_nodes: ["web", "app", "db"]
+    timeout_sec: 10
+    recovery_hint: "Проверьте, что веб-сервис на web (порт 8080), API приложения на app (порт 8000) и доступ app -> db:5432 не заблокированы."
+  - id: "backup_verify"
+    name: "Проверка резервного копирования"
+    node_id: "bak"
+    kind: "backup_check"
+    description: "Резервное копирование создаёт проверяемую копию контрольного набора и подтверждает её содержимое в отдельной временной области"
+    endpoint: "http://172.28.0.15:9090/backup/verify"
+    depends_on_nodes: ["bak", "db"]
+    timeout_sec: 15
+    recovery_hint: "Проверьте доступность службы резервного копирования на bak и сетевой доступ bak -> db:5432 в сети core."
+
+# Начальные декларативные учебные факты (ручные и имитационные), загружаемые при чистом сбросе стенда.
+# Автоматические категории (порты, службы, доступность, SSH-ключи) поступают строго от агентов узлов.
+baseline_declarative_facts:
+  - id: "seed-cred-app-db"
+    fact_type: "stored_credential"
+    node_id: "app"
+    target_node_id: "db"
+    subject: "Условные учётные данные приложения app -> db:5432"
+    source: "manual"
+    is_simulation: false
+    author: "lab-owner"
+    rationale: "Учебный факт: сервер приложений app хранит рабочие учётные данные для чтения/записи в db:5432"
+    attributes:
+      cred_id: "cred-app-db-rw"
+      target_service: "db"
+      target_port: 5432
+      target_access_level: "any"
+      scope: "app->db:5432"
+  - id: "seed-pwd-dev-bak"
+    fact_type: "password_reuse"
+    node_id: "dev"
+    target_node_id: "bak"
+    subject: "Условная группа совпадения паролей grp-ops-01 (dev <-> bak)"
+    source: "manual"
+    is_simulation: false
+    author: "lab-owner"
+    rationale: "Учебный факт владельца стенда: учётная запись обслуживания на dev и bak использует одинаковый пароль (группа grp-ops-01)"
+    attributes:
+      group_id: "grp-ops-01"
+      nodes: ["dev", "bak"]
+      target_service: "ssh"
+      target_access_level: "any"
+      scope: "ssh-user-ops"
+  - id: "seed-sim-web-ssrf"
+    fact_type: "simulated_vuln"
+    node_id: "web"
+    target_node_id: "web"
+    subject: "Имитация: учебная уязвимость веб-приложения (SIM-WEB-01)"
+    source: "manual"
+    is_simulation: true
+    scenario_name: "SIM-WEB-01"
+    author: "lab-owner"
+    rationale: "Флаг учебного сценария «Имитация уязвимой службы»: демонстрационная ошибка конфигурации на web:8080"
+    attributes:
+      target_service: "http"
+      target_port: 8080
+      grants_access_level: "any"
+      requires_reachable_from: "user"
+  - id: "seed-cred-web-app"
+    fact_type: "stored_credential"
+    node_id: "web"
+    target_node_id: "app"
+    subject: "Условные учётные данные веб-сервера web -> app:22"
+    source: "manual"
+    is_simulation: false
+    author: "lab-owner"
+    rationale: "Учебный факт: на узле web оставлен сервисный доступ для отладки SSH на app"
+    attributes:
+      cred_id: "cred-web-app-ssh"
+      target_service: "ssh"
+      target_port: 22
+      target_access_level: "any"
+      scope: "web->app:22"

@@ -5,6 +5,11 @@ MODE="${1:-fast}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# Prefer local project virtualenv if present
+if [[ -d "$ROOT_DIR/.venv/bin" ]]; then
+  export PATH="$ROOT_DIR/.venv/bin:$PATH"
+fi
+
 echo "=== check.sh ($MODE) ==="
 
 # 1. Core documentation & structure gate
@@ -18,25 +23,67 @@ echo "[OK] Core governance docs present"
 
 # 2. Shell script syntax check
 bash -n scripts/check.sh
-echo "[OK] scripts/check.sh syntax valid"
+if [[ -f scripts/reset_lab.sh ]]; then
+  bash -n scripts/reset_lab.sh
+fi
+echo "[OK] Shell scripts syntax valid"
 
-# 3. Backend checks (activate once backend/ exists)
+# 3. YAML config validation (when config/ and backend/contracts/ exist)
+if [[ -d config && -d backend/contracts ]]; then
+  python3 - <<'PY'
+from pathlib import Path
+from backend.contracts import load_catalog_config, load_inventory_config, load_weights_config
+root = Path(".")
+load_inventory_config(root / "config" / "inventory.yaml")
+load_weights_config(root / "config" / "weights.yaml")
+load_catalog_config(root / "config" / "catalog.yaml")
+print("[OK] YAML configs validated against Pydantic schemas")
+PY
+fi
+
+# 4. Backend checks (activate once backend/ exists)
 if [[ -d backend ]]; then
   if command -v ruff >/dev/null 2>&1; then
-    ruff check backend tests
+    ruff check --config backend/pyproject.toml backend tests
     echo "[OK] ruff check"
   else
-    echo "WARN: ruff not installed on host (will run inside container)"
+    echo "FAIL: ruff not available" >&2
+    exit 1
   fi
+
+  if command -v mypy >/dev/null 2>&1; then
+    mypy --config-file backend/pyproject.toml backend
+    echo "[OK] mypy check"
+  else
+    echo "FAIL: mypy not available" >&2
+    exit 1
+  fi
+
   if command -v pytest >/dev/null 2>&1 && [[ -d tests ]]; then
-    pytest -q tests
+    PYTHONPATH="$ROOT_DIR" pytest -c backend/pyproject.toml --rootdir="$ROOT_DIR" -q tests
     echo "[OK] pytest"
+  else
+    echo "FAIL: pytest not available" >&2
+    exit 1
   fi
 fi
 
-# 4. Frontend checks (activate once frontend/package.json exists)
+# 5. Frontend checks (activate once frontend/package.json exists)
 if [[ -f frontend/package.json ]]; then
-  echo "[INFO] frontend detected — typecheck/lint/build hooks ready"
+  if [[ -d frontend/node_modules ]]; then
+    (cd frontend && npm run typecheck)
+    echo "[OK] frontend typecheck"
+    (cd frontend && npm run lint)
+    echo "[OK] frontend lint"
+    (cd frontend && npm test -- --run)
+    echo "[OK] frontend unit tests"
+    if [[ "$MODE" == "full" ]]; then
+      (cd frontend && npm run build)
+      echo "[OK] frontend build"
+    fi
+  else
+    echo "WARN: frontend/node_modules not installed yet"
+  fi
 fi
 
 if [[ "$MODE" == "full" ]]; then

@@ -1,0 +1,224 @@
+# Утверждённый владельцем стенда каталог допустимых мер исправления
+# Основание: SPEC.md v1.0, раздел 6 (AUTO_REMEDIATE=false, инструкции только для ручного копирования оператором)
+schema_version: "1.0.0"
+catalog_version: "1.0.0"
+
+measures:
+  - id: "M-01"
+    title: "Ограничить SSH-доступ к узлу app из сети user"
+    description: "Отключает приём подключений SSH на интерфейсе прикладной сети user узла app и отзывает ключи/вход из user. Одновременно закрывает все пути, проходящие через SSH на app, не затрагивая прикладной порт 8000 веб-сервиса."
+    target_node: "app"
+    owner: "Администратор приложений"
+    ops_cost: 2
+    preconditions:
+      - "Узел app доступен по служебной сети mgmt для администрирования"
+      - "Веб-сервис обращается к app по порту 8000, а не по SSH"
+    affected_services:
+      - "sshd на app (интерфейс сети user)"
+    breaks_operations: []
+    breaks_observability: false
+    service_risk: "Низкий: рабочий трафик веб-сервиса (web -> app:8000 -> db:5432) не затрагивается."
+    effects:
+      - kind: "block_service_in_network"
+        node_id: "app"
+        service: "ssh"
+        port: 22
+        network: "user"
+    command_template: "docker exec lab-app /usr/local/bin/lab-remediate.sh restrict-ssh-user"
+    verification_step: "Убедиться, что в новом снимке порт 22 на app недоступен в сети user, а операция web_health проходит успешно."
+    rollback_command: "docker exec lab-app /usr/local/bin/lab-remediate.sh restore-ssh-user"
+
+  - id: "M-02"
+    title: "Отозвать административный SSH-ключ узла bak на базе db"
+    description: "Удаляет доверие к публичному SSH-ключу узла bak из authorized_keys администратора на узле db. Резервное копирование продолжает работать по выделенному протоколу базы данных (порт 5432)."
+    target_node: "db"
+    owner: "Администратор БД"
+    ops_cost: 1
+    preconditions:
+      - "Служба резервного копирования на bak использует подключение к db:5432, а не root SSH"
+    affected_services:
+      - "authorized_keys (root) на db"
+    breaks_operations: []
+    breaks_observability: false
+    service_risk: "Низкий: рабочее резервное копирование backup_verify не использует SSH на db."
+    effects:
+      - kind: "revoke_ssh_key_trust"
+        node_id: "db"
+        target_user: "root"
+        source_node_id: "bak"
+    command_template: "docker exec lab-db /usr/local/bin/lab-remediate.sh revoke-bak-root-key"
+    verification_step: "Проверить, что в новом снимке отсутствует доверие root SSH к ключу bak на db, а backup_verify проходит успешно."
+    rollback_command: "docker exec lab-db /usr/local/bin/lab-remediate.sh restore-bak-root-key"
+
+  - id: "M-03"
+    title: "Отключить парольную аутентификацию SSH на узле bak"
+    description: "Устанавливает PasswordAuthentication no в конфигурации sshd узла bak и перезагружает конфигурацию, устраняя переход по совпадению паролей из сети user."
+    target_node: "bak"
+    owner: "Администратор резервного копирования"
+    ops_cost: 2
+    preconditions:
+      - "Администрирование bak выполняется через mgmt или по выделенным ключам"
+    affected_services:
+      - "sshd на bak"
+    breaks_operations: []
+    breaks_observability: false
+    service_risk: "Низкий: плановое резервное копирование выполняется локальным сервисом bak -> db:5432."
+    effects:
+      - kind: "disable_ssh_password_auth"
+        node_id: "bak"
+    command_template: "docker exec lab-bak /usr/local/bin/lab-remediate.sh disable-ssh-password-auth"
+    verification_step: "Проверить в новом снимке, что для bak зафиксировано PasswordAuthentication=no, а backup_verify проходит успешно."
+    rollback_command: "docker exec lab-bak /usr/local/bin/lab-remediate.sh enable-ssh-password-auth"
+
+  - id: "M-04"
+    title: "Отозвать SSH-ключ рабочего места ws на узле app"
+    description: "Удаляет публичный ключ рабочего места ws из authorized_keys на узле app. Закрывает прямой переход ws -> app, но не закрывает обход через web."
+    target_node: "app"
+    owner: "Администратор приложений"
+    ops_cost: 1
+    preconditions:
+      - "Доступ разработчиков на app перенесён на выделенный процесс выкладки"
+    affected_services:
+      - "authorized_keys на app"
+    breaks_operations: []
+    breaks_observability: false
+    service_risk: "Низкий: веб-сервис не зависит от SSH-ключа рабочего места ws."
+    effects:
+      - kind: "revoke_ssh_key_trust"
+        node_id: "app"
+        source_node_id: "ws"
+    command_template: "docker exec lab-app /usr/local/bin/lab-remediate.sh revoke-ws-key"
+    verification_step: "Проверить отсутствие доверия к ключу ws на app в свежем снимке."
+    rollback_command: "docker exec lab-app /usr/local/bin/lab-remediate.sh restore-ws-key"
+
+  - id: "M-05"
+    title: "Устранить имитацию уязвимости на веб-сервисе (SIM-WEB-01)"
+    description: "Деактивирует учебный флаг уязвимости SIM-WEB-01 на узле web (отзыв учебного факта и применение исправления конфигурации веб-сервиса)."
+    target_node: "web"
+    owner: "Администратор веб-сервиса"
+    ops_cost: 3
+    preconditions:
+      - "Подготовлено обновление конфигурации учебного веб-сервиса"
+    affected_services:
+      - "Веб-сервис на web (порт 8080)"
+    breaks_operations: []
+    breaks_observability: false
+    service_risk: "Средний: требуется кратковременный перезапуск веб-сервиса с проверкой web_health."
+    effects:
+      - kind: "remove_simulated_vuln"
+        node_id: "web"
+        scenario_name: "SIM-WEB-01"
+    command_template: "docker exec lab-web /usr/local/bin/lab-remediate.sh patch-sim-web-01"
+    verification_step: "Убедиться, что флаг SIM-WEB-01 отозван и контрольный запрос web_health успешен."
+    rollback_command: "docker exec lab-web /usr/local/bin/lab-remediate.sh restore-sim-web-01"
+
+  - id: "M-06"
+    title: "Отозвать сохранённые учётные данные web -> app:22"
+    description: "Удаляет избыточные отладочные учётные данные SSH с узла web на узел app и отзывает соответствующий ручной факт."
+    target_node: "web"
+    owner: "Администратор веб-сервиса"
+    ops_cost: 2
+    preconditions:
+      - "Отладка приложения не требует входа по SSH с узла web"
+    affected_services:
+      - "Конфигурация отладки на web"
+    breaks_operations: []
+    breaks_observability: false
+    service_risk: "Низкий: рабочий HTTP-трафик web -> app:8000 не использует SSH."
+    effects:
+      - kind: "revoke_stored_credential"
+        node_id: "web"
+        cred_id: "cred-web-app-ssh"
+    command_template: "docker exec lab-web /usr/local/bin/lab-remediate.sh remove-web-app-cred"
+    verification_step: "Убедиться, что факт cred-web-app-ssh отозван и web_health проходит успешно."
+    rollback_command: "docker exec lab-web /usr/local/bin/lab-remediate.sh restore-web-app-cred"
+
+  - id: "M-07"
+    title: "Отозвать SSH-ключ рабочего места ws на узле dev"
+    description: "Удаляет публичный ключ рабочего места ws из authorized_keys на узле dev."
+    target_node: "dev"
+    owner: "Администратор среды разработки"
+    ops_cost: 2
+    preconditions:
+      - "Согласована смена способа доступа к среде разработки"
+    affected_services:
+      - "authorized_keys на dev"
+    breaks_operations: []
+    breaks_observability: false
+    service_risk: "Низкий для рабочих сервисов web_health и backup_verify."
+    effects:
+      - kind: "revoke_ssh_key_trust"
+        node_id: "dev"
+        source_node_id: "ws"
+    command_template: "docker exec lab-dev /usr/local/bin/lab-remediate.sh revoke-ws-key"
+    verification_step: "Проверить в новом снимке, что доверие к ключу ws на dev удалено."
+    rollback_command: "docker exec lab-dev /usr/local/bin/lab-remediate.sh restore-ws-key"
+
+  - id: "M-08-BAD-DB"
+    title: "Заблокировать порт 5432 и SSH на узле db (запрещённая мера)"
+    description: "Полностью закрывает прикладной доступ к базе db в сети core. Закрывает все пути одной мерой, но нарушает обязательные рабочие операции web_health и backup_verify."
+    target_node: "db"
+    owner: "Администратор БД"
+    ops_cost: 1
+    preconditions: []
+    affected_services:
+      - "База данных db (порт 5432)"
+      - "Веб-сервис (web_health)"
+      - "Резервное копирование (backup_verify)"
+    breaks_operations:
+      - "web_health"
+      - "backup_verify"
+    breaks_observability: false
+    service_risk: "КРИТИЧЕСКИЙ: полностью останавливает рабочий веб-сервис и резервное копирование."
+    effects:
+      - kind: "block_service_in_network"
+        node_id: "db"
+        service: "db"
+        port: 5432
+        network: "core"
+      - kind: "block_service_in_network"
+        node_id: "db"
+        service: "ssh"
+        port: 22
+        network: "core"
+    command_template: "# НЕПРИМЕНИМО: мера отклонена моделью из-за нарушения web_health и backup_verify"
+    verification_step: "Мера запрещена правилами стенда."
+    rollback_command: "docker exec lab-db /usr/local/bin/lab-remediate.sh restore-db-access"
+
+  - id: "M-09-BAD-BAK"
+    title: "Отключить узел bak от сети core (запрещённая мера)"
+    description: "Изолирует сервер резервного копирования от сети core. Закрывает пути через bak, но ломает обязательную операцию backup_verify."
+    target_node: "bak"
+    owner: "Администратор резервного копирования"
+    ops_cost: 1
+    preconditions: []
+    affected_services:
+      - "Служба резервного копирования (backup_verify)"
+    breaks_operations:
+      - "backup_verify"
+    breaks_observability: false
+    service_risk: "КРИТИЧЕСКИЙ: нарушает обязательную операцию резервного копирования backup_verify."
+    effects:
+      - kind: "block_node_network"
+        node_id: "bak"
+        network: "core"
+    command_template: "# НЕПРИМЕНИМО: мера отклонена моделью из-за нарушения backup_verify"
+    verification_step: "Мера запрещена правилами стенда."
+    rollback_command: "docker exec lab-bak /usr/local/bin/lab-remediate.sh restore-core-access"
+
+  - id: "M-10-BAD-OBS"
+    title: "Остановить агент отчётов на узле db (запрещённая мера)"
+    description: "Отключает наблюдение за базой данных. Нарушает полноту охвата стенда (5/6) и запрещено политикой наблюдаемости."
+    target_node: "db"
+    owner: "Администратор БД"
+    ops_cost: 1
+    preconditions: []
+    affected_services:
+      - "Агент мониторинга узла db"
+    breaks_operations: []
+    breaks_observability: true
+    service_risk: "КРИТИЧЕСКИЙ: лишает систему наблюдаемости узла db."
+    effects: []
+    command_template: "# НЕПРИМЕНИМО: мера нарушает наблюдаемость стенда"
+    verification_step: "Мера запрещена правилами стенда."
+    rollback_command: "docker restart lab-db"
