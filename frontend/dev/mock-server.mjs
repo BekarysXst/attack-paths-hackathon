@@ -359,7 +359,7 @@ async function handleApi(req, res, url) {
       .map((id) => reports.get(id))
       .filter((r) => !goal || r.snapshot.goal_id === goal)
       .slice(0, Number(url.searchParams.get("limit") ?? 50))
-      .map(({ snapshot: s, summary }) => ({ id: s.id, started_at: s.started_at, completed_at: s.completed_at, mode: s.mode, goal_id: s.goal_id, target_node: s.target_node, completeness: s.completeness, observed_nodes_count: s.observed_nodes_count, expected_nodes_count: 6, mgmt_isolation_ok: true, manual_facts_version: s.manual_facts_version, facts_count: s.facts.length, found_confirmed_count: summary.found_confirmed_count }));
+      .map(({ snapshot: s, summary }) => ({ id: s.id, started_at: s.started_at, completed_at: s.completed_at, mode: s.mode, goal_id: s.goal_id, target_node: s.target_node, completeness: s.completeness, observed_nodes_count: s.observed_nodes_count, expected_nodes_count: 6, mgmt_isolation_ok: true, manual_facts_version: s.manual_facts_version, facts_count: s.facts.length, found_confirmed_count: summary.found_confirmed_count, operations_checked: true }));
     return send(res, 200, { items });
   }
   if ((match = /^GET \/reports\/(.+)$/.exec(route))) {

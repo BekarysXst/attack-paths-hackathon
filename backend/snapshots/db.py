@@ -88,9 +88,7 @@ class OperationsRecord:
 def _parse_ops_json(raw: str | None) -> dict[str, OperationStatus]:
     if not raw:
         return {}
-    return {
-        str(item["operation_id"]): OperationStatus(item["status"]) for item in json.loads(raw)
-    }
+    return {str(item["operation_id"]): OperationStatus(item["status"]) for item in json.loads(raw)}
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -155,6 +153,13 @@ def _row_to_manual_fact(row: sqlite3.Row) -> Fact:
         revoked_by=row["revoked_by"],
         revoke_reason=row["revoke_reason"],
         conflict_with_fact_id=None,
+    )
+
+
+def _operations_checked(ops_json: str | None) -> bool:
+    """False for the instant snapshot of a round: it is published before services are checked."""
+    return (
+        ops_json is not None and OperationStatus.NOT_RUN not in _parse_ops_json(ops_json).values()
     )
 
 
@@ -503,9 +508,7 @@ class Database:
                     ),
                 )
             except sqlite3.IntegrityError as exc:
-                raise ImmutableRecordError(
-                    f"Manual fact '{fact.id}' already exists"
-                ) from exc
+                raise ImmutableRecordError(f"Manual fact '{fact.id}' already exists") from exc
 
         return fact.model_copy(update={"fresh": fact.status == FactStatus.ACTIVE})
 
@@ -677,7 +680,7 @@ class Database:
                 SELECT s.id, s.started_at, s.completed_at, s.goal_id, s.completeness,
                     s.observed_nodes_count, s.expected_nodes_count, s.manual_facts_version,
                     i.mode, i.target_node, i.mgmt_isolation_ok, i.facts_count,
-                    i.found_confirmed_count
+                    i.found_confirmed_count, i.ops_json
                 FROM snapshots AS s JOIN snapshot_index AS i ON i.snapshot_id = s.id
                 {where_sql}
                 ORDER BY s.completed_at DESC, s.rowid DESC LIMIT ? OFFSET ?
@@ -699,6 +702,7 @@ class Database:
                 manual_facts_version=row["manual_facts_version"],
                 facts_count=row["facts_count"],
                 found_confirmed_count=row["found_confirmed_count"],
+                operations_checked=_operations_checked(row["ops_json"]),
             )
             for row in rows
         ]
@@ -1105,9 +1109,7 @@ class Database:
     def get_round_clock_id(self, round_id: str) -> str | None:
         """Return the identity of the monotonic clock the round was started on."""
         with self.connect() as conn:
-            row = conn.execute(
-                "SELECT clock_id FROM rounds WHERE id = ?", (round_id,)
-            ).fetchone()
+            row = conn.execute("SELECT clock_id FROM rounds WHERE id = ?", (round_id,)).fetchone()
             return row["clock_id"] if row is not None else None
 
     def get_active_round(self, *, goal_id: str | None = None) -> JuryRound | None:

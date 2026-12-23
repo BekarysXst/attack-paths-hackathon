@@ -36,6 +36,7 @@ describe("pickPair", () => {
           completeness: "complete",
           completed_at: `2026-12-24T10:00:${String(i).padStart(2, "0")}Z`,
           found_confirmed_count: count,
+          operations_checked: true,
         }) as unknown as SnapshotListItem
     );
 
@@ -45,6 +46,12 @@ describe("pickPair", () => {
 
   it("не заходит в более раннюю историю", () => {
     expect(pickPair(history(9, 0, 3, 1, 0), "db_any")).toEqual({ before: "s2", after: "s4" });
+  });
+
+  it("пропускает снимок раунда, где сервисы ещё не проверены", () => {
+    const items = history(3, 4, 0);
+    items[1].operations_checked = false;
+    expect(pickPair(items, "db_any")).toEqual({ before: "s0", after: "s2" });
   });
 
   it("если путей стало больше, сравнивает с последним отличием", () => {

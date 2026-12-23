@@ -645,6 +645,8 @@ export interface SnapshotListItem {
   manual_facts_version: number;
   facts_count: number;
   found_confirmed_count: number | null;
+  /** false у мгновенного снимка раунда: он показан раньше, чем проверены сервисы. */
+  operations_checked: boolean;
 }
 
 export interface SnapshotListResponse {

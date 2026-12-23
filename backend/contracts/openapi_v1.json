@@ -3622,6 +3622,11 @@
             "title": "Observed Nodes Count",
             "type": "integer"
           },
+          "operations_checked": {
+            "default": true,
+            "title": "Operations Checked",
+            "type": "boolean"
+          },
           "started_at": {
             "format": "date-time",
             "title": "Started At",

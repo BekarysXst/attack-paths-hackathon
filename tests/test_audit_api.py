@@ -244,8 +244,11 @@ def test_node_without_new_report_is_stale_for_the_check(
             "dev" in r and "не прислал новый отчёт" in r
             for r in report["snapshot"]["missing_reasons"]
         )
-        stale = {f["fresh"] for f in report["snapshot"]["facts"] if f["node_id"] == "dev"
-                 and f["source"] == "auto"}
+        stale = {
+            f["fresh"]
+            for f in report["snapshot"]["facts"]
+            if f["node_id"] == "dev" and f["source"] == "auto"
+        }
         assert stale == {False}
 
 
@@ -348,9 +351,7 @@ def test_manual_fact_change_starts_a_check(tmp_path: Path, inv: InventoryConfig)
         _wait_until(lambda: _snapshot_count(state) == 2 and _idle(state))
 
 
-def test_live_state_counts_changes_without_auto_check(
-    tmp_path: Path, inv: InventoryConfig
-) -> None:
+def test_live_state_counts_changes_without_auto_check(tmp_path: Path, inv: InventoryConfig) -> None:
     with _lab(tmp_path) as (client, state):
         assert client.get("/api/v1/lab").json()["live"]["changed_since_snapshot"] is None
         _push_baseline_six_nodes(client, inv)
@@ -378,8 +379,7 @@ def test_automatic_green_waits_for_fresh_reports(tmp_path: Path, inv: InventoryC
         time.sleep(0.05)
         _push_baseline_six_nodes(client, inv, include_paths=False)
         _wait_until(
-            lambda: client.get("/api/v1/snapshots").json()["items"][0]["found_confirmed_count"]
-            == 0
+            lambda: client.get("/api/v1/snapshots").json()["items"][0]["found_confirmed_count"] == 0
         )
 
 
@@ -392,8 +392,10 @@ def test_new_path_does_not_wait_for_a_pending_green_check(
         assert _snapshot_count(state) == 0, "green is not shown before it is confirmed"
         _push_baseline_six_nodes(client, inv, include_paths=True)
         _wait_until(
-            lambda: (items := client.get("/api/v1/snapshots").json()["items"])
-            and items[0]["found_confirmed_count"] > 0
+            lambda: (
+                (items := client.get("/api/v1/snapshots").json()["items"])
+                and items[0]["found_confirmed_count"] > 0
+            )
         )
 
 
@@ -485,6 +487,9 @@ def test_round_tracks_changes_and_publishes_path_before_operations(
         reach = [c for c in found["changes"] if c["fact_type"] == "network_reachability"]
         assert len(reach) == 1 and "теперь доступен" in reach[0]["subject"]
         assert client.get(f"/api/v1/reports/{found['detected_snapshot_id']}").status_code == 200
+        listed = {i["id"]: i for i in client.get("/api/v1/snapshots").json()["items"]}
+        assert listed[found["detected_snapshot_id"]]["operations_checked"] is False
+        assert listed[found["baseline_snapshot_id"]]["operations_checked"] is True
 
         def show(snapshot_id: str, ids: list[str]) -> Any:
             return client.post(
@@ -688,9 +693,7 @@ def test_comparison_refuses_incomplete_snapshot(tmp_path: Path, inv: InventoryCo
         before = _report_after_check(client)["snapshot_id"]
         _age_reports(state, "app", 31)
         after = _report_after_check(client)["snapshot_id"]
-        result = client.get(
-            "/api/v1/comparisons", params={"before": before, "after": after}
-        ).json()
+        result = client.get("/api/v1/comparisons", params={"before": before, "after": after}).json()
         assert result["comparable"] is False
         assert result["removed_paths"] == []
         assert any("после" in r and "app" in r for r in result["refusal_reasons"])

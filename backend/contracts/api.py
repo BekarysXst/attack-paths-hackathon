@@ -245,6 +245,7 @@ class SnapshotListItem(StrictModel):
     manual_facts_version: int
     facts_count: int = Field(ge=0)
     found_confirmed_count: int | None = None
+    operations_checked: bool = True
 
 
 class SnapshotListResponse(StrictModel):
