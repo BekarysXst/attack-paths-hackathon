@@ -18,6 +18,7 @@ docker compose up -d
 wait_backend "$TIMEOUT_SEC"
 wait_fresh_nodes "$started" "$TIMEOUT_SEC"
 wait_frontend "$TIMEOUT_SEC"
+wait_settled "$TIMEOUT_SEC"
 
 echo
 echo "Готово. Откройте http://localhost:5173"

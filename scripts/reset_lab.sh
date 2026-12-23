@@ -65,6 +65,7 @@ echo "=== Проверка обязательных рабочих операц�
 wait_http_ok "web_health" "GET" "http://172.28.0.12:8080/healthz"
 wait_http_ok "backup_verify" "POST" "http://172.28.0.15:9090/backup/verify"
 wait_fresh_nodes "$started" "$TIMEOUT_SEC"
+wait_settled "$TIMEOUT_SEC"
 
 echo "=== Стенд в исходном состоянии: 6 из 6 узлов, рабочие операции выполняются (${SECONDS} с) ==="
 if [[ "${RESET_ALL:-0}" != "1" ]]; then

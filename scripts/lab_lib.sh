@@ -72,3 +72,34 @@ wait_frontend() {
   done
   echo "[OK] Экран отвечает"
 }
+
+# wait_settled TIMEOUT_SEC: первые отчёты после запуска сняты, пока соседи ещё поднимались.
+# Ждёт следующего отчёта каждого узла и готовой проверки по этим данным.
+wait_settled() {
+  docker exec -i attack-paths-backend python - "$1" <<'PY'
+import json
+import sys
+import time
+import urllib.request
+from datetime import datetime
+
+since, deadline = time.time(), time.monotonic() + float(sys.argv[1])
+calm = 0
+while time.monotonic() < deadline:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8000/api/v1/lab", timeout=3) as resp:
+            live = json.load(resp).get("live") or {}
+    except (OSError, ValueError):
+        live = {}
+    reports = [item["last_report_at"] for item in live.get("node_coverage", [])]
+    renewed = bool(reports) and all(
+        at and datetime.fromisoformat(at).timestamp() >= since for at in reports
+    )
+    calm = calm + 1 if renewed and live["changed_since_snapshot"] is False else 0
+    if calm >= 4:
+        print("[OK] Проверка на экране соответствует стенду")
+        sys.exit(0)
+    time.sleep(0.5)
+print("[!] Стенд работает, но проверка ещё не обновилась. Подождите или нажмите «Проверить сейчас»")
+PY
+}
