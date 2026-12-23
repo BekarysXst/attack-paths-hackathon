@@ -6,7 +6,6 @@ import {
   CheckRun,
   ComparisonResult,
   Fact,
-  FactStatusFilter,
   FactsListResponse,
   JuryRound,
   LabSummaryResponse,
@@ -18,32 +17,32 @@ import {
   Role,
   RoundShownRequest,
   RoundStartRequest,
-  Snapshot,
+  RoundStopRequest,
   SnapshotListResponse,
 } from "./types";
 
-export class ApiError extends Error {
-  readonly status: number;
-  readonly errorCode: string;
-  readonly details: ApiErrorDetail[];
+const REQUEST_TIMEOUT_MS = 15000;
 
+/** Ответ сервера с кодом ошибки. `status === 0` — ответа не было вовсе. */
+export class ApiError extends Error {
   constructor(
-    status: number,
-    errorCode: string,
+    readonly status: number,
+    readonly errorCode: string,
     message: string,
-    details: ApiErrorDetail[] = []
+    readonly details: ApiErrorDetail[] = []
   ) {
     super(message);
     this.name = "ApiError";
-    this.status = status;
-    this.errorCode = errorCode;
-    this.details = details;
   }
-}
 
-export interface RequestOptions {
-  role?: Role;
-  signal?: AbortSignal;
+  /** Нет связи, прокси без сервера за ним или перезапуск: стоит подождать и повторить. */
+  get isUnavailable(): boolean {
+    return this.status === 0 || this.status >= 502;
+  }
+
+  get isForbidden(): boolean {
+    return this.status === 401 || this.status === 403;
+  }
 }
 
 function isApiErrorResponse(value: unknown): value is ApiErrorResponse {
@@ -54,245 +53,149 @@ function isApiErrorResponse(value: unknown): value is ApiErrorResponse {
   return typeof obj.error_code === "string" && typeof obj.message === "string";
 }
 
+/** Одно предложение для человека: сообщение сервера и причины без повторов. */
+export function describeError(err: unknown): string {
+  if (err instanceof ApiError) {
+    const reasons = err.details
+      .map((d) => (d.field && d.field !== "X-Role" ? `${d.field}: ${d.reason}` : d.reason))
+      .filter((r) => r && r !== err.message);
+    return reasons.length > 0 ? `${err.message}: ${reasons.join("; ")}` : err.message;
+  }
+  return err instanceof Error ? err.message : "Не удалось выполнить запрос";
+}
+
 export class ApiClient {
-  private readonly baseUrl: string;
-  private defaultRole: Role;
+  private role: Role = "observer";
+  private operatorCode: string | null = null;
 
-  constructor(baseUrl: string = API_PREFIX, defaultRole: Role = "operator") {
-    this.baseUrl = baseUrl.replace(/\/+$/, "");
-    this.defaultRole = defaultRole;
-  }
-
-  setRole(role: Role): void {
-    this.defaultRole = role;
-  }
-
-  getRole(): Role {
-    return this.defaultRole;
+  setIdentity(role: Role, operatorCode: string | null): void {
+    this.role = role;
+    this.operatorCode = operatorCode;
   }
 
   private async request<T>(
     path: string,
     init: RequestInit = {},
-    options: RequestOptions = {}
+    identity: { role: Role; operatorCode: string | null } = {
+      role: this.role,
+      operatorCode: this.operatorCode,
+    }
   ): Promise<T> {
     const headers = new Headers(init.headers);
-    headers.set("X-Role", options.role ?? this.defaultRole);
-    if (init.body !== undefined && !headers.has("Content-Type")) {
+    headers.set("X-Role", identity.role);
+    if (identity.role === "operator" && identity.operatorCode) {
+      headers.set("X-Operator-Code", identity.operatorCode);
+    }
+    if (init.body !== undefined) {
       headers.set("Content-Type", "application/json");
     }
 
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      ...init,
-      headers,
-      signal: options.signal,
-    });
-
-    if (!response.ok) {
-      let parsed: unknown = null;
-      try {
-        parsed = await response.json();
-      } catch {
-        parsed = null;
-      }
-
-      if (isApiErrorResponse(parsed)) {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const response = await fetch(`${API_PREFIX}${path}`, {
+        ...init,
+        headers,
+        signal: abort.signal,
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        const parsed: unknown = await response.json().catch(() => null);
+        if (isApiErrorResponse(parsed)) {
+          throw new ApiError(
+            response.status,
+            parsed.error_code,
+            parsed.message,
+            Array.isArray(parsed.details) ? parsed.details : []
+          );
+        }
         throw new ApiError(
           response.status,
-          parsed.error_code,
-          parsed.message,
-          Array.isArray(parsed.details) ? parsed.details : []
+          `http_${response.status}`,
+          response.status >= 502
+            ? "Сервер анализа не отвечает"
+            : `Сервер вернул ошибку ${response.status}`
         );
       }
-
-      throw new ApiError(
-        response.status,
-        `http_${response.status}`,
-        `Ошибка запроса к API (${response.status})`
-      );
+      return (await response.json()) as T;
+    } catch (err) {
+      if (err instanceof ApiError) {
+        throw err;
+      }
+      throw new ApiError(0, "unreachable", "Нет связи с сервером анализа");
+    } finally {
+      clearTimeout(timer);
     }
-
-    return (await response.json()) as T;
   }
 
-  getLab(options?: RequestOptions): Promise<LabSummaryResponse> {
-    return this.request<LabSummaryResponse>("/lab", { method: "GET" }, options);
+  private post<T>(path: string, body: unknown): Promise<T> {
+    return this.request<T>(path, { method: "POST", body: JSON.stringify(body) });
   }
 
-  createCheck(body: CheckCreateRequest = {}, options?: RequestOptions): Promise<CheckRun> {
-    return this.request<CheckRun>(
-      "/checks",
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      },
-      options
-    );
+  getLab(): Promise<LabSummaryResponse> {
+    return this.request("/lab");
   }
 
-  getCheck(checkId: string, options?: RequestOptions): Promise<CheckRun> {
-    return this.request<CheckRun>(
-      `/checks/${encodeURIComponent(checkId)}`,
-      { method: "GET" },
-      options
-    );
+  /** Пробный запрос от имени оператора: сервер сам решает, подходит ли код. */
+  getLabAs(role: Role, operatorCode: string | null): Promise<LabSummaryResponse> {
+    return this.request("/lab", {}, { role, operatorCode });
   }
 
-  listSnapshots(options?: RequestOptions): Promise<SnapshotListResponse> {
-    return this.request<SnapshotListResponse>("/snapshots", { method: "GET" }, options);
+  createCheck(body: CheckCreateRequest): Promise<CheckRun> {
+    return this.post("/checks", body);
   }
 
-  getSnapshot(snapshotId: string, options?: RequestOptions): Promise<Snapshot> {
-    return this.request<Snapshot>(
-      `/snapshots/${encodeURIComponent(snapshotId)}`,
-      { method: "GET" },
-      options
-    );
+  getCheck(checkId: string): Promise<CheckRun> {
+    return this.request(`/checks/${encodeURIComponent(checkId)}`);
   }
 
-  getReport(snapshotId: string, options?: RequestOptions): Promise<Report> {
-    return this.request<Report>(
-      `/reports/${encodeURIComponent(snapshotId)}`,
-      { method: "GET" },
-      options
-    );
-  }
-
-  previewPlan(body: PlanPreviewRequest, options?: RequestOptions): Promise<PlanPreviewResponse> {
-    return this.request<PlanPreviewResponse>(
-      "/plans/preview",
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      },
-      options
-    );
-  }
-
-  compareSnapshots(
-    before: string,
-    after: string,
-    options?: RequestOptions
-  ): Promise<ComparisonResult> {
-    const params = new URLSearchParams({ before, after });
-    return this.request<ComparisonResult>(
-      `/comparisons?${params.toString()}`,
-      { method: "GET" },
-      options
-    );
-  }
-
-  listFacts(filter?: FactStatusFilter, options?: RequestOptions): Promise<FactsListResponse> {
-    const params = new URLSearchParams();
-    if (filter?.node_id) {
-      params.set("node_id", filter.node_id);
+  listSnapshots(goalId?: string, limit = 50): Promise<SnapshotListResponse> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (goalId) {
+      params.set("goal_id", goalId);
     }
-    if (filter?.source) {
-      params.set("source", filter.source);
-    }
-    if (filter?.status) {
-      params.set("status", filter.status);
-    }
-    const qs = params.toString();
-    return this.request<FactsListResponse>(
-      qs ? `/facts?${qs}` : "/facts",
-      { method: "GET" },
-      options
-    );
+    return this.request(`/snapshots?${params.toString()}`);
   }
 
-  createFact(body: ManualFactCreateRequest, options?: RequestOptions): Promise<Fact> {
-    return this.request<Fact>(
-      "/facts",
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      },
-      options
-    );
+  getReport(snapshotId: string): Promise<Report> {
+    return this.request(`/reports/${encodeURIComponent(snapshotId)}`);
   }
 
-  revokeFact(
-    factId: string,
-    body: ManualFactRevokeRequest,
-    options?: RequestOptions
-  ): Promise<Fact> {
-    return this.request<Fact>(
-      `/facts/${encodeURIComponent(factId)}/revoke`,
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      },
-      options
-    );
+  previewPlan(body: PlanPreviewRequest): Promise<PlanPreviewResponse> {
+    return this.post("/plans/preview", body);
   }
 
-  startRound(body: RoundStartRequest, options?: RequestOptions): Promise<JuryRound> {
-    return this.request<JuryRound>(
-      "/rounds",
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      },
-      options
-    );
+  compareSnapshots(before: string, after: string): Promise<ComparisonResult> {
+    return this.request(`/comparisons?${new URLSearchParams({ before, after }).toString()}`);
   }
 
-  getRound(roundId: string, options?: RequestOptions): Promise<JuryRound> {
-    return this.request<JuryRound>(
-      `/rounds/${encodeURIComponent(roundId)}`,
-      { method: "GET" },
-      options
-    );
+  listFacts(): Promise<FactsListResponse> {
+    return this.request("/facts");
   }
 
-  markRoundShown(
-    roundId: string,
-    body: RoundShownRequest,
-    options?: RequestOptions
-  ): Promise<JuryRound> {
-    return this.request<JuryRound>(
-      `/rounds/${encodeURIComponent(roundId)}/shown`,
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      },
-      options
-    );
+  createFact(body: ManualFactCreateRequest): Promise<Fact> {
+    return this.post("/facts", body);
+  }
+
+  revokeFact(factId: string, body: ManualFactRevokeRequest): Promise<Fact> {
+    return this.post(`/facts/${encodeURIComponent(factId)}/revoke`, body);
+  }
+
+  startRound(body: RoundStartRequest): Promise<JuryRound> {
+    return this.post("/rounds", body);
+  }
+
+  getRound(roundId: string): Promise<JuryRound> {
+    return this.request(`/rounds/${encodeURIComponent(roundId)}`);
+  }
+
+  markRoundShown(roundId: string, body: RoundShownRequest): Promise<JuryRound> {
+    return this.post(`/rounds/${encodeURIComponent(roundId)}/shown`, body);
+  }
+
+  stopRound(roundId: string, body: RoundStopRequest): Promise<JuryRound> {
+    return this.post(`/rounds/${encodeURIComponent(roundId)}/stop`, body);
   }
 }
 
-export const apiClient = new ApiClient();
-
-export const getLab = (options?: RequestOptions) => apiClient.getLab(options);
-export const createCheck = (body?: CheckCreateRequest, options?: RequestOptions) =>
-  apiClient.createCheck(body, options);
-export const getCheck = (checkId: string, options?: RequestOptions) =>
-  apiClient.getCheck(checkId, options);
-export const listSnapshots = (options?: RequestOptions) => apiClient.listSnapshots(options);
-export const getSnapshot = (snapshotId: string, options?: RequestOptions) =>
-  apiClient.getSnapshot(snapshotId, options);
-export const getReport = (snapshotId: string, options?: RequestOptions) =>
-  apiClient.getReport(snapshotId, options);
-export const previewPlan = (body: PlanPreviewRequest, options?: RequestOptions) =>
-  apiClient.previewPlan(body, options);
-export const compareSnapshots = (before: string, after: string, options?: RequestOptions) =>
-  apiClient.compareSnapshots(before, after, options);
-export const listFacts = (filter?: FactStatusFilter, options?: RequestOptions) =>
-  apiClient.listFacts(filter, options);
-export const createFact = (body: ManualFactCreateRequest, options?: RequestOptions) =>
-  apiClient.createFact(body, options);
-export const revokeFact = (
-  factId: string,
-  body: ManualFactRevokeRequest,
-  options?: RequestOptions
-) => apiClient.revokeFact(factId, body, options);
-export const startRound = (body: RoundStartRequest, options?: RequestOptions) =>
-  apiClient.startRound(body, options);
-export const getRound = (roundId: string, options?: RequestOptions) =>
-  apiClient.getRound(roundId, options);
-export const markRoundShown = (
-  roundId: string,
-  body: RoundShownRequest,
-  options?: RequestOptions
-) => apiClient.markRoundShown(roundId, body, options);
+export const api = new ApiClient();

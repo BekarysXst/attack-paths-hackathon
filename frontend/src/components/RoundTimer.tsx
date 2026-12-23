@@ -1,0 +1,70 @@
+import { useEffect, useState } from "react";
+import { monotonicNow } from "../hooks/useLab";
+import type { LabStore } from "../hooks/useLab";
+import { isRoundActive, roundElapsedMs, RoundReading } from "../lib/round";
+
+export function clockText(ms: number): string {
+  const total = Math.floor(ms / 1000);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+/** Обновляется сам десять раз в секунду, не перерисовывая остальной экран. */
+function useRoundElapsed(reading: RoundReading, store: LabStore): number {
+  const [, tick] = useState(0);
+  const active = isRoundActive(reading.round);
+  useEffect(() => {
+    if (!active) {
+      return undefined;
+    }
+    const timer = window.setInterval(() => tick((n) => n + 1), 100);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  return roundElapsedMs(reading, monotonicNow(), store.serverNowMs());
+}
+
+export function RoundClock({ reading, store }: { reading: RoundReading; store: LabStore }) {
+  const elapsed = useRoundElapsed(reading, store);
+  const limit = reading.round.limit_ms;
+  const left = limit - elapsed;
+  const share = Math.min(1, elapsed / limit);
+  const tone = share >= 1 ? "over" : share >= 0.75 ? "late" : "fine";
+  return (
+    <div className={`round-clock round-clock-${tone}`}>
+      <div className="round-digits" role="timer" aria-label="Время раунда">
+        {clockText(elapsed)}
+        <small>.{Math.floor((elapsed % 1000) / 100)}</small>
+      </div>
+      <div className="round-bar" aria-hidden="true">
+        <span style={{ transform: `scaleX(${share})` }} />
+      </div>
+      {isRoundActive(reading.round) && (
+        <p>
+          {left > 0
+            ? `Лимит ${clockText(limit)}, осталось ${clockText(left)}`
+            : `Лимит ${clockText(limit)} превышен, отсчёт продолжается`}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function RoundStrip({
+  reading,
+  store,
+  onOpen,
+}: {
+  reading: RoundReading;
+  store: LabStore;
+  onOpen: () => void;
+}) {
+  const elapsed = useRoundElapsed(reading, store);
+  const seen = reading.round.changes?.length ?? 0;
+  return (
+    <button type="button" className="round-strip" onClick={onOpen}>
+      <strong>Идёт раунд жюри</strong>
+      <span className="round-strip-time">{clockText(elapsed)}</span>
+      <span>{seen > 0 ? `Замечено изменений: ${seen}` : "Ждём изменения на стенде"}</span>
+      <span className="round-strip-link">Открыть</span>
+    </button>
+  );
+}

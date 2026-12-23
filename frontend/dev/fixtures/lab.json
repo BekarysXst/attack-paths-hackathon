@@ -1,0 +1,202 @@
+{
+ "schema_version": "1.0.0",
+ "inventory_version": "1.0.0",
+ "rules_version": "1.0.0",
+ "weights_version": "1.0.0",
+ "catalog_version": "1.0.0",
+ "lab_id": "edu-stand-6",
+ "lab_name": "Учебный стенд (6 узлов, 3 сети)",
+ "mode": "lab",
+ "auto_remediate": false,
+ "start": {
+  "node_id": "ws",
+  "privilege": "user",
+  "label": "user@ws"
+ },
+ "timing": {
+  "report_interval_sec": 10,
+  "stale_after_sec": 30,
+  "active_poll_interval_ms": 1000,
+  "idle_poll_interval_ms": 5000,
+  "jury_round_limit_ms": 120000,
+  "jury_round_target_ms": 90000
+ },
+ "networks": [
+  {
+   "id": "user",
+   "name": "Пользовательская сеть (user)",
+   "cidr": "172.29.0.0/24",
+   "layer": "application",
+   "included_in_model": true
+  },
+  {
+   "id": "core",
+   "name": "Критичная сеть ядра (core)",
+   "cidr": "172.30.0.0/24",
+   "layer": "application",
+   "included_in_model": true
+  },
+  {
+   "id": "mgmt",
+   "name": "Служебная сеть управления (mgmt)",
+   "cidr": "172.28.0.0/24",
+   "layer": "management",
+   "included_in_model": false
+  }
+ ],
+ "nodes": [
+  {
+   "id": "ws",
+   "name": "Рабочее место",
+   "role": "Рабочее место, исходное состояние",
+   "agent_id": "agent-ws",
+   "app_networks": [
+    "user"
+   ],
+   "mgmt_network": "mgmt",
+   "addresses": {
+    "mgmt": "172.28.0.11",
+    "user": "172.29.0.11"
+   },
+   "is_start": true,
+   "is_critical_target": false
+  },
+  {
+   "id": "web",
+   "name": "Веб-сервис",
+   "role": "Учебный веб-сервис",
+   "agent_id": "agent-web",
+   "app_networks": [
+    "user"
+   ],
+   "mgmt_network": "mgmt",
+   "addresses": {
+    "mgmt": "172.28.0.12",
+    "user": "172.29.0.12"
+   },
+   "is_start": false,
+   "is_critical_target": false
+  },
+  {
+   "id": "dev",
+   "name": "Среда разработки",
+   "role": "Среда разработки",
+   "agent_id": "agent-dev",
+   "app_networks": [
+    "user"
+   ],
+   "mgmt_network": "mgmt",
+   "addresses": {
+    "mgmt": "172.28.0.13",
+    "user": "172.29.0.13"
+   },
+   "is_start": false,
+   "is_critical_target": false
+  },
+  {
+   "id": "app",
+   "name": "Приложение",
+   "role": "Приложение",
+   "agent_id": "agent-app",
+   "app_networks": [
+    "user",
+    "core"
+   ],
+   "mgmt_network": "mgmt",
+   "addresses": {
+    "mgmt": "172.28.0.14",
+    "user": "172.29.0.14",
+    "core": "172.30.0.14"
+   },
+   "is_start": false,
+   "is_critical_target": false
+  },
+  {
+   "id": "bak",
+   "name": "Резервное копирование",
+   "role": "Резервное копирование",
+   "agent_id": "agent-bak",
+   "app_networks": [
+    "user",
+    "core"
+   ],
+   "mgmt_network": "mgmt",
+   "addresses": {
+    "mgmt": "172.28.0.15",
+    "user": "172.29.0.15",
+    "core": "172.30.0.15"
+   },
+   "is_start": false,
+   "is_critical_target": false
+  },
+  {
+   "id": "db",
+   "name": "Критичная база",
+   "role": "Критичная база",
+   "agent_id": "agent-db",
+   "app_networks": [
+    "core"
+   ],
+   "mgmt_network": "mgmt",
+   "addresses": {
+    "mgmt": "172.28.0.16",
+    "core": "172.30.0.16"
+   },
+   "is_start": false,
+   "is_critical_target": true
+  }
+ ],
+ "goals": [
+  {
+   "id": "db_any",
+   "name": "Любой доступ к db",
+   "description": "Основная цель: любой доступ к критичной базе db в рамках учебной модели",
+   "target_node": "db",
+   "access_level": "any",
+   "is_default": true
+  },
+  {
+   "id": "db_admin",
+   "name": "Административный доступ к db",
+   "description": "Дополнительный режим: только административный доступ к критичной базе db",
+   "target_node": "db",
+   "access_level": "admin",
+   "is_default": false
+  }
+ ],
+ "working_operations": [
+  {
+   "id": "web_health",
+   "name": "Работоспособность веб-сервиса",
+   "node_id": "web",
+   "kind": "http_check",
+   "description": "Веб-сервис возвращает корректный ответ на контрольный запрос к учебным данным",
+   "endpoint": "http://172.28.0.12:8080/healthz",
+   "depends_on_nodes": [
+    "web",
+    "app",
+    "db"
+   ],
+   "timeout_sec": 10,
+   "recovery_hint": "Проверьте, что веб-сервис на web (порт 8080), API приложения на app (порт 8000) и доступ app -> db:5432 не заблокированы."
+  },
+  {
+   "id": "backup_verify",
+   "name": "Проверка резервного копирования",
+   "node_id": "bak",
+   "kind": "backup_check",
+   "description": "Резервное копирование создаёт проверяемую копию контрольного набора и подтверждает её содержимое в отдельной временной области",
+   "endpoint": "http://172.28.0.15:9090/backup/verify",
+   "depends_on_nodes": [
+    "bak",
+    "db"
+   ],
+   "timeout_sec": 15,
+   "recovery_hint": "Проверьте доступность службы резервного копирования на bak и сетевой доступ bak -> db:5432 в сети core."
+  }
+ ],
+ "current_role": "observer",
+ "latest_snapshot_id": "snap-20261223183927-a999ed23",
+ "latest_complete_snapshot_id": "snap-20261223183927-a999ed23",
+ "active_round_id": null
+}
