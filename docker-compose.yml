@@ -202,7 +202,6 @@ services:
     restart: unless-stopped
 
   backend:
-    profiles: ["app"]
     container_name: attack-paths-backend
     build:
       context: .
@@ -224,7 +223,6 @@ services:
     restart: unless-stopped
 
   frontend:
-    profiles: ["app"]
     container_name: attack-paths-frontend
     build:
       context: ./frontend

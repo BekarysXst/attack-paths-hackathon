@@ -1,29 +1,24 @@
 # PROGRESS.md — Текущее состояние проекта
 
 - **Дата обновления:** 2026-12-23
-- **Текущий этап:** Волна 2 принята (`E2-2`, `E3-2`, `E4-1`, `E4-2`, `E6-1`), запущена Волна 3+4 (`E2-3`/`E5-2`, `E6-2`, `E6-3`, `E6-4`); ожидается `E5-1` от локальной Qwen
-- **Последний рабочий коммит:** Wave 2 (сервисы снимков/фактов, решатель планов, 33 модульных теста T03–T12/T16/T19, оффлайн-каркас frontend)
+- **Текущий этап:** Волны 0–4 полностью выполнены и проверены (`./scripts/check.sh full` зелёный: 44 pytest + 13 vitest = 57 тестов), переход к Волне 5 (`E7-1`, `E7-2`, `E7-3` — живой Docker Compose стек, T01–T20, 3 репетиции раунда жюри, финальный README и сценарий защиты)
+- **Последний рабочий коммит:** Waves 3–4 (FastAPI `/api/v1`, ops_runner, все 5 экранов UI, интеграция E5-1 от Qwen)
 
-## Инвентаризация репозитория (по разделу 0 SPEC.md)
-- **Готово и проверено (`./scripts/check.sh full` зелёный, 33 passed):**
-  - Волна 0: `config/*.yaml`, `backend/contracts/*`, `openapi_v1.json`, `tests/test_contracts.py`.
-  - Волна 1: `lab/base/*`, `lab/agent/*`, `lab/nodes/*`, `lab/services/*`, `docker-compose.yml`, `scripts/reset_lab.sh`, `backend/snapshots/{db.py,migrations.sql}`, `backend/model/engine.py`.
-  - Волна 2: `backend/snapshots/{facts.py,service.py}` + `tests/test_snapshots_service.py` (T08, T09, T19), `backend/plans/solver.py` + `tests/test_plans.py` (T10, T11 А/Б/В/Г, T12, T16), `tests/test_model.py` (T03–T07, включая 2+1+3=6), каркас `frontend/` (React 18 + TS + Vite, светлая тема, API-клиент, опрос 1с/5с без очистки графа, `TopBar`, 0 CDN, билд 868ms).
-- **В работе:**
-  - `E5-1` (локальная `Qwen4-35B`): `frontend/src/utils/duration.ts` + тесты.
-  - Волна 3/4 (параллельно, 0 пересечений файлов):
-    - `E2-3` + `E5-2`: `backend/api/*` + `backend/Dockerfile` + `tests/test_api.py`
-    - `E6-2`: `frontend/src/views/LabMapView.tsx`
-    - `E6-3`: `frontend/src/views/PathsView.tsx` + `PathFlowSvg.tsx` + `PlanPanel.tsx`
-    - `E6-4`: `frontend/src/views/CompareView.tsx` + `FactsView.tsx`
-- **Осталось до финала:**
-  - `E6-5` (`RoundView.tsx` + подключение всех экранов в `App.tsx` с `duration.ts` от Qwen)
-  - Волна 5: полный `docker compose --profile app up -d --build`, сквозная проверка `T01–T20`, 3 живые репетиции раунда жюри, финальный `README.md` и сценарий защиты.
+## Инвентаризация репозитория
+- **Готово и проверено (57 автотестов, 0 ошибок):**
+  - Волна 0: `config/*.yaml`, `backend/contracts/*`, `openapi_v1.json`.
+  - Волна 1: `lab/` (6 узлов, агент `sshd -T` / `authorized_keys` / `from=` / изоляция `mgmt`), `docker-compose.yml`, `scripts/reset_lab.sh`, `backend/snapshots/db.py`, `backend/model/engine.py`.
+  - Волна 2: `backend/snapshots/{facts,service}.py`, `backend/plans/solver.py`, `tests/test_model.py`, `tests/test_plans.py`, каркас `frontend/`.
+  - Волны 3–4: `backend/api/*` + `backend/Dockerfile` + `tests/test_api.py`, `frontend/src/utils/duration.ts` + `duration.test.ts` (E5-1 от Qwen4-35B), все 5 экранов UI (`PathsView`, `LabMapView`, `CompareView`, `FactsView`, `RoundView`).
+- **Волна 5 (выполняется сейчас):**
+  - `E7-1`: полный запуск `docker compose up -d --build`, сквозная приёмка T01–T20 (включая живую проверку T02, T13, T14, T18, T20).
+  - `E7-2`: 3 независимые живые репетиции раунда жюри после сброса стенда с фиксацией всех фактических времён (мсек).
+  - `E7-3`: финальный `README.md`, допущения модели, сценарий защиты, визуальная проверка `1366×768` / `1920×1080`.
 
 ## Как проверить прямо сейчас
 ```bash
 ./scripts/check.sh full
-./scripts/reset_lab.sh
+docker compose up -d --build
 ```
 
 ## Текущий блокер

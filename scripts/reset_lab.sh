@@ -11,8 +11,8 @@ echo "=== Resetting 6-node educational lab to clean baseline ==="
 
 # Tear down lab containers and anonymous volumes cleanly without disturbing unrelated hosts.
 if [[ "${RESET_ALL:-0}" == "1" ]]; then
-  docker compose --profile app down -v --remove-orphans
-  docker compose up -d --build --force-recreate "${LAB_SERVICES[@]}"
+  docker compose down -v --remove-orphans
+  docker compose up -d --force-recreate
 else
   docker compose rm -sfv "${LAB_SERVICES[@]}" >/dev/null 2>&1 || true
   docker compose up -d --force-recreate "${LAB_SERVICES[@]}"
