@@ -10,8 +10,10 @@ source scripts/lab_lib.sh
 TIMEOUT_SEC="${UP_TIMEOUT_SEC:-120}"
 
 ./scripts/init_env.sh
-docker compose up -d --build
+# Six nodes share one image: building it once avoids a race between parallel builds of one tag.
+docker compose build lab-ws backend frontend
 started="$(now_epoch)"
+docker compose up -d
 
 wait_backend "$TIMEOUT_SEC"
 wait_fresh_nodes "$started" "$TIMEOUT_SEC"

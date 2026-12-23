@@ -700,3 +700,53 @@ def test_init_env_creates_and_only_completes(tmp_path: Path) -> None:
     assert second["OPERATOR_CODE"] == "keep-me"
     assert re.fullmatch(r"[0-9a-f]{48}", second["AGENT_TOKEN_WS"])
     assert len(second) == 8
+
+
+@pytest.fixture
+def stub_docker(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
+    """Copy of the scripts plus a fake `docker` that only records its arguments."""
+    project = tmp_path / "project"
+    shutil.copytree(ROOT / "scripts", project / "scripts")
+    log = tmp_path / "docker.log"
+    log.touch()
+    fake = tmp_path / "bin" / "docker"
+    fake.parent.mkdir()
+    fake.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n', encoding="utf-8")
+    fake.chmod(0o755)
+    return project, {**os.environ, "PATH": f"{fake.parent}:{os.environ['PATH']}"}, log
+
+
+def test_up_builds_shared_image_once(stub_docker: tuple[Path, dict[str, str], Path]) -> None:
+    project, env, log = stub_docker
+    out = subprocess.run(
+        ["bash", "scripts/up.sh"], cwd=project, env=env, check=True, capture_output=True, text=True
+    ).stdout
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert calls[:2] == ["compose build lab-ws backend frontend", "compose up -d"]
+    secrets = (project / ".env").read_text(encoding="utf-8")
+    assert "http://localhost:5173" in out
+    assert re.search(r"Код оператора: \d{6}\n", out)
+    assert not any(line.split("=")[1] in out for line in secrets.splitlines() if "TOKEN" in line)
+
+
+@pytest.mark.parametrize("reset_all", ["0", "1"])
+def test_reset_touches_only_what_is_needed(
+    stub_docker: tuple[Path, dict[str, str], Path], reset_all: str
+) -> None:
+    project, env, log = stub_docker
+    subprocess.run(
+        ["bash", "scripts/reset_lab.sh"],
+        cwd=project,
+        env={**env, "RESET_ALL": reset_all},
+        check=True,
+        capture_output=True,
+    )
+    compose = [c for c in log.read_text(encoding="utf-8").splitlines() if c.startswith("compose")]
+    if reset_all == "1":
+        assert compose == ["compose down -v --remove-orphans -t 2", "compose up -d"]
+    else:
+        assert compose == [
+            "compose up -d --no-deps --force-recreate -V -t 2 "
+            "lab-ws lab-web lab-dev lab-app lab-bak lab-db",
+            "compose up -d --no-deps backend frontend",
+        ]
