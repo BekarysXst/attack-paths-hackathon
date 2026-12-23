@@ -8,12 +8,16 @@ from backend.snapshots.db import (
     RecordNotFoundError,
     StoredAgentReport,
 )
+from backend.snapshots.facts import ManualFactsService
+from backend.snapshots.service import SnapshotService
 
 __all__ = [
     "DEFAULT_MIGRATIONS_PATH",
     "Database",
     "DatabaseError",
     "ImmutableRecordError",
+    "ManualFactsService",
     "RecordNotFoundError",
+    "SnapshotService",
     "StoredAgentReport",
 ]
