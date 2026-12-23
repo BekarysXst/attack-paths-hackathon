@@ -1253,6 +1253,8 @@ def check_mgmt_isolation(
     # 3. Check explicit mgmt-IP listener bindings (other than sshd & declared health endpoints).
     allowed_mgmt_ports = _extract_allowed_mgmt_ports(inventory, node_id)
     for bind_addr, port, service in raw_listeners:
+        if service == "ssh":
+            continue  # Administration goes through mgmt, whatever port sshd was moved to.
         try:
             addr_obj = ipaddress.ip_address(bind_addr)
         except ValueError:

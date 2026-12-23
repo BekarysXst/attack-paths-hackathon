@@ -43,41 +43,41 @@ run_on() {
   printf '%s\n%s\n' "$NODE_LIB" "$script" | on "$node"
 }
 
-# --- copy-key: ключ от root@db лежит на dev; сети от dev до db нет.
+# --- copy-key: закрытый ключ от ops@bak скопирован на dev.
 
 apply_copy_key() {
   local pub
   pub="$(run_on dev '
-key=/home/ops/.ssh/jury_db_key
+key=/home/ops/.ssh/jury_bak_key
 if [[ ! -f "$key" ]]; then
   ssh-keygen -q -t ed25519 -N "" -C jury-copied-key -f "$key"
   chown ops:ops "$key" "$key.pub"
 fi
 cat "$key.pub"')"
-  printf '%s\n' "$pub" | docker exec -i "${LAB_PREFIX}db" /usr/local/bin/lab-config.py add-key root
-  echo "На dev скопирован закрытый ключ, которому доверяет root на db: система должна показать путь, где ключ берут на dev и применяют с app или bak."
+  printf '%s\n' "$pub" | docker exec -i "${LAB_PREFIX}bak" /usr/local/bin/lab-config.py add-key ops
+  echo "На dev скопирован закрытый ключ, которому доверяет ops на bak: система должна показать новый путь через dev и bak к db."
 }
 
 undo_copy_key() {
-  run_on db '"$cfg" drop-key root jury-copied-key'
-  run_on dev 'rm -f /home/ops/.ssh/jury_db_key /home/ops/.ssh/jury_db_key.pub'
+  run_on bak '"$cfg" drop-key ops jury-copied-key'
+  run_on dev 'rm -f /home/ops/.ssh/jury_bak_key /home/ops/.ssh/jury_bak_key.pub'
 }
 
-# --- trust-key: администратор db по ошибке доверяет ключу рабочего места.
+# --- trust-key: администратор bak по ошибке доверяет ключу рабочего места.
 
 apply_trust_key() {
-  run_on db '"$cfg" add-key root < /etc/lab-keys-src/ws.pub'
-  echo "Ключ рабочего места ws добавлен root на db: система должна показать более короткий вход на db с app или bak этим ключом."
+  run_on bak '"$cfg" add-key ops < /etc/lab-keys-src/ws.pub'
+  echo "Ключ рабочего места ws добавлен ops на bak: система должна показать новый путь ws -> bak -> db."
 }
 
 undo_trust_key() {
-  run_on db '"$cfg" drop-key root "$(fp /etc/lab-keys-src/ws.pub)"'
+  run_on bak '"$cfg" drop-key ops "$(fp /etc/lab-keys-src/ws.pub)"'
 }
 
-# --- new-account: новая учётная запись и вход по паролю на app.
+# --- new-account: новая учётная запись и вход по паролю на bak.
 
 apply_new_account() {
-  run_on app '
+  run_on bak '
 if ! id -u temp >/dev/null 2>&1; then
   useradd -m -s /bin/bash temp
   printf "temp:%s\n" "$(od -An -N24 -tx1 /dev/urandom | tr -d " \n")" | chpasswd
@@ -87,11 +87,11 @@ if [[ ! -f "$conf/05-jury-account.conf" ]]; then
   echo "PasswordAuthentication yes" > "$conf/05-jury-account.conf"
   reload
 fi'
-  echo "На app создана учётная запись temp и включён вход по паролю: система должна показать новую запись и открытый вход по паролю, а путь появится после ручного факта «Совпадение паролей» с учётной записью temp на app."
+  echo "На bak создана учётная запись temp и включён вход по паролю: система должна показать новую запись. Пароли она не читает, поэтому совпадение пароля подтверждает человек одной кнопкой на экране."
 }
 
 undo_new_account() {
-  run_on app '
+  run_on bak '
 if id -u temp >/dev/null 2>&1; then
   userdel -r temp 2>/dev/null || true
   rm -f /var/lib/lab-state/locked-temp
@@ -165,9 +165,9 @@ fi'
 
 list_weaknesses() {
   cat <<'EOT'
-copy-key      Закрытый ключ от root@db скопирован на dev
-trust-key     Ключ ws добавлен root на db
-new-account   Новая учётная запись temp и вход по паролю на app
+copy-key      Закрытый ключ от ops@bak скопирован на dev
+trust-key     Ключ ws добавлен ops на bak
+new-account   Новая учётная запись temp и вход по паролю на bak
 ssh-port      SSH на app перенесён на порт 2222
 from-limit    Ключ ws на app принимается только с адреса ws
 open-key-web  На web запущен SSH с доверием к ключу ws

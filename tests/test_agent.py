@@ -750,3 +750,18 @@ def test_reset_touches_only_what_is_needed(
             "lab-ws lab-web lab-dev lab-app lab-bak lab-db",
             "compose up -d --no-deps backend frontend",
         ]
+
+
+def test_moved_ssh_on_mgmt_address_keeps_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After M-01 sshd binds mgmt explicitly: moving it to 2222 is not an isolation breach."""
+    monkeypatch.setattr(
+        agent.subprocess, "run", lambda *_a, **_k: SimpleNamespace(returncode=1, stdout="")
+    )
+    mgmt = agent.ipaddress.IPv4Network("172.28.0.0/24")
+
+    def verdict(listener: tuple[str, int, str]) -> bool:
+        ok, _note = agent.check_mgmt_isolation("app", [], {}, mgmt, {}, [listener])
+        return bool(ok)
+
+    assert verdict(("172.28.0.14", 2222, "ssh"))
+    assert not verdict(("172.28.0.14", 9999, "http"))
