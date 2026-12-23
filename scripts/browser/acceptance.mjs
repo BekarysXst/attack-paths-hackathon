@@ -1,0 +1,154 @@
+// Живая приёмка: настоящий Chrome нажимает кнопки, человек-исполнитель заменён командами на стенде.
+// Запуск на чистом стенде: ./scripts/reset_lab.sh && node scripts/browser/acceptance.mjs [папка для снимков]
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { openPage, sleep } from './cdp.mjs';
+
+const URL_UI = process.env.UI_URL ?? 'http://127.0.0.1:5173/';
+const OUT = process.argv[2] ?? null;
+const CODE = /^OPERATOR_CODE=(.*)$/m.exec(readFileSync('.env', 'utf8'))?.[1] ?? '';
+const results = [];
+const rounds = [];
+if (OUT) mkdirSync(OUT, { recursive: true });
+
+const page = await openPage(URL_UI);
+const seen = (text, timeout = 20_000) =>
+  page.waitFor(`document.body.innerText.replace(/\\s+/g, ' ').includes(${JSON.stringify(text)})`, {
+    timeout, what: `текст «${text}»`,
+  });
+const shot = async (name) => { if (OUT) await page.screenshot(join(OUT, `${name}.png`)); };
+const jury = (...args) => execFileSync('./scripts/jury.sh', args, { encoding: 'utf8' });
+const step = async (name, run) => {
+  const started = Date.now();
+  try {
+    const note = await run();
+    results.push({ name, ok: true });
+    console.log(`PASS  ${name}${note ? `: ${note}` : ''} (${((Date.now() - started) / 1000).toFixed(1)} с)`);
+  } catch (error) {
+    results.push({ name, ok: false });
+    await shot(`fail-${results.length}`);
+    console.log(`FAIL  ${name}: ${error.message}`);
+  }
+};
+const tab = (name) => page.click(name, 'nav button, nav a, [role=tab]');
+const headline = () => page.evaluate("document.querySelector('h1')?.innerText ?? ''");
+
+// Команды берутся из карточек плана на экране. Другие команды приёмка не выполняет.
+const planCommands = () => page.evaluate(`[...document.querySelectorAll('.measures > li')].map((li) =>
+  [...li.querySelectorAll('code')].map((c) => c.innerText.trim()).find((t) => t.startsWith('docker exec')))`);
+const SAFE = /^docker exec lab-[a-z]+ \/usr\/local\/bin\/lab-remediate\.sh [A-Za-z0-9:+/ _-]+$/;
+const execute = (command) => {
+  if (!SAFE.test(command)) throw new Error(`Команда не из каталога: ${command}`);
+  const [program, ...args] = command.split(' ');
+  execFileSync(program, args, { stdio: 'pipe' });
+};
+
+// Уборка между раундами: снять незакрытый раунд и ручной ответ о temp, дождаться новых отчётов узлов.
+const api = async (method, path, body) => {
+  const response = await fetch(new URL(`api/v1${path}`, URL_UI), {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-Role': 'operator', 'X-Operator-Code': CODE },
+    body: body && JSON.stringify(body),
+  });
+  return response.json();
+};
+async function cleanUp() {
+  const { active_round_id: active } = await api('GET', '/lab');
+  if (active) await api('POST', `/rounds/${active}/stop`, { reason: 'Приёмка: раунд не завершился' });
+  const { facts } = await api('GET', '/facts');
+  for (const fact of facts) {
+    if (fact.source === 'manual' && fact.status === 'active' && fact.attributes.target_user === 'temp') {
+      await api('POST', `/facts/${fact.id}/revoke`, { reason: 'Приёмка: слабость убрана', author: 'acceptance' });
+    }
+  }
+  await sleep(2500);
+}
+
+async function juryRound(weakness, label, { confirm = null } = {}) {
+  await step(`Раунд «${weakness}» ${label}`, async () => {
+    await tab('Раунд жюри');
+    await page.click('Начать', '.round-side button, .intro button');
+    await seen('Ждём изменения на стенде', 40_000);
+    try {
+      jury(weakness);
+      const changedAt = Date.now();
+      if (confirm) await page.click(confirm, '.attention button');
+      await seen('Новый путь показан вовремя', 60_000);
+      const visibleMs = Date.now() - changedAt;
+      const count = await page.evaluate("document.querySelectorAll('[data-round-path-id]').length");
+      if (count < 1) throw new Error('путь не нарисован');
+      const server = await page.evaluate("document.querySelector('.round-side').innerText.match(/([\\d.,]+) с при лимите/)?.[1]");
+      await shot(`round-${label.replace(/\s+/g, '-')}-${weakness}`);
+      rounds.push({ weakness, from: label, new_paths: count, after_change_ms: visibleMs, round_sec: server });
+      return `новых путей ${count}, на экране через ${(visibleMs / 1000).toFixed(1)} с после изменения, раунд ${server} с`;
+    } finally {
+      jury('undo', weakness);
+      await cleanUp();
+    }
+  });
+}
+
+try {
+  await step('Главный экран: 3 пути, 6 из 6 узлов', async () => {
+    await seen('6 из 6');
+    await seen('До базы ведут 3 пути');
+    await shot('01-paths');
+  });
+  await step('Вход оператора по коду', async () => {
+    await page.click('Оператор', 'button');
+    await page.fill('dialog input, [role=dialog] input', CODE);
+    await page.click('Войти как оператор');
+    await page.waitFor("!document.querySelector('dialog[open], [role=dialog]')", { what: 'закрытие окна кода' });
+  });
+  let commands = [];
+  await step('План: минимальный набор и команды', async () => {
+    await tab('План');
+    await seen('Почему меньше 2 правок не хватит');
+    commands = await planCommands();
+    await shot('02-plan');
+    if (commands.length !== 2) throw new Error(`команд ${commands.length}`);
+    return commands.map((c) => c.split(' ').slice(2).filter((w) => !w.startsWith('/')).join(' ')).join(' + ');
+  });
+  await step('Очевидный план оставляет скрытый обход', async () => {
+    await page.click('Отключить парольную аутентификацию', '#whatif label');
+    await page.click('Отозвать административный SSH-ключ узла bak', '#whatif label');
+    await seen('Останется обход', 10_000);
+    await page.evaluate("document.getElementById('whatif').scrollIntoView()");
+    await shot('03-bypass');
+  });
+
+  await juryRound('copy-key', 'исходный стенд');
+  await juryRound('trust-key', 'исходный стенд');
+  await juryRound('new-account', 'исходный стенд', { confirm: 'Пароль совпадает с dev' });
+
+  await step('Команды из плана закрывают базу, экран зеленеет сам', async () => {
+    await tab('Пути');
+    await seen('До базы ведут 3 пути', 40_000);
+    for (const command of commands) execute(command);
+    await seen('База закрыта в пределах проверенной модели', 60_000);
+    await shot('04-closed');
+    return (await headline()).trim();
+  });
+  await step('Сравнение «до и после»', async () => {
+    await tab('До и после');
+    await sleep(800);
+    await shot('05-compare');
+  });
+  await juryRound('copy-key', 'исправленный стенд');
+  await juryRound('trust-key', 'исправленный стенд');
+
+  await step('Браузер не ходил наружу, ошибок в консоли нет', async () => {
+    const origin = new URL(URL_UI).origin;
+    const foreign = page.requests.filter((u) => !u.startsWith(origin) && !/^(data|blob|about):/.test(u));
+    if (foreign.length) throw new Error(`внешние запросы: ${[...new Set(foreign)].join(', ')}`);
+    if (page.problems.length) throw new Error(page.problems.slice(0, 3).join(' | '));
+    return `${page.requests.length} запросов, все к стенду`;
+  });
+} finally {
+  await page.close();
+}
+if (OUT) writeFileSync(join(OUT, 'rounds.json'), `${JSON.stringify(rounds, null, 2)}\n`);
+const failed = results.filter((r) => !r.ok).length;
+console.log(failed ? `НЕ ПРИНЯТО: ошибок ${failed} из ${results.length}` : `ПРИНЯТО: ${results.length} из ${results.length}`);
+process.exit(failed ? 1 : 0);

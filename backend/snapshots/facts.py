@@ -46,9 +46,8 @@ def ensure_utc(dt: datetime) -> datetime:
 
 
 def _key_label(key_id: str, comment: str | None) -> str:
-    """Readable key name; the full fingerprint stays in the fact attributes."""
-    short = f"{key_id[:15]}…" if len(key_id) > 16 else key_id
-    return f"«{comment}» ({short})" if comment else short
+    """Key name for people; the screen shortens the fingerprint itself."""
+    return f"«{comment}» ({key_id})" if comment else key_id
 
 
 def _short_hash(raw: str) -> str:
@@ -181,7 +180,7 @@ def agent_report_to_facts(
                 node_id=report.node_id,
                 subject=(
                     f"SSH-ключ {_key_label(key.key_id, key.key_comment)} "
-                    f"открывает вход {key.target_user}@{report.node_id}"
+                    f"для входа {key.target_user}@{report.node_id}"
                 ),
                 attributes=key_attrs,
                 source=FactSource.AUTO,
