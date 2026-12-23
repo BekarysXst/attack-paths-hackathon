@@ -5,21 +5,26 @@ from __future__ import annotations
 
 import argparse
 import base64
+import glob
 import hashlib
 import ipaddress
 import json
 import logging
 import os
 import re
+import shlex
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -33,10 +38,23 @@ DEFAULT_INTERVAL_SEC = 10.0
 DEFAULT_INVENTORY_PATH = "/app/config/inventory.yaml"
 DEFAULT_LAB_KEYS_DIR = "/etc/lab-keys"
 
-AUTHORIZED_KEYS_TARGETS: tuple[tuple[str, str], ...] = (
-    ("ops", "/home/ops/.ssh/authorized_keys"),
-    ("root", "/root/.ssh/authorized_keys"),
+PASSWD_PATH = Path("/etc/passwd")
+GROUP_PATH = Path("/etc/group")
+SSHD_CONFIG_PATH = "/etc/ssh/sshd_config"
+
+ADMIN_GROUPS: frozenset[str] = frozenset({"sudo", "wheel", "admin"})
+NON_LOGIN_SHELLS: frozenset[str] = frozenset({"nologin", "false", "sync", "halt", "shutdown"})
+DEFAULT_AUTHORIZED_KEYS_FILES: tuple[str, ...] = (
+    ".ssh/authorized_keys",
+    ".ssh/authorized_keys2",
 )
+
+PROBE_TIMEOUT_SEC = 0.7
+MAX_PROBE_TARGETS = 64
+MAX_KEY_FILES_PER_ACCOUNT = 64
+MIN_REPORT_GAP_SEC = 1.0
+WATCH_TICK_SEC = 1.0
+RETRY_AFTER_FAILURE_SEC = 3.0
 
 PROBE_PORTS: tuple[tuple[int, str], ...] = (
     (22, "ssh"),
@@ -76,7 +94,15 @@ FORBIDDEN_SECRET_PATTERNS: tuple[str, ...] = (
     "$2b$",
 )
 
-PROC_NAME_RE = re.compile(r'users:\(\("([^"]+)"')
+PROC_NAMES_RE = re.compile(r'\("([^"]+)",pid=')
+PRIVATE_KEY_HEADER_RE = re.compile(rb"^-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+KEYGEN_LINE_RE = re.compile(r"^\d+ (SHA256:[A-Za-z0-9+/]{43}) (.*) \([^()]+\)$")
+SSHD_TITLE_RE = re.compile(r"^sshd: \S*sshd(.*?) \[listener\]")
+MATCH_LINE_RE = re.compile(r"^\s*Match\s", re.IGNORECASE)
+INCLUDE_LINE_RE = re.compile(r"^\s*Include\s+(.+)$", re.IGNORECASE)
+
+ProbeKey = tuple[str, int, str]
+Listener = tuple[str, int, str]
 
 logging.basicConfig(
     level=logging.INFO,
@@ -84,6 +110,73 @@ logging.basicConfig(
     stream=sys.stdout,
 )
 logger = logging.getLogger("lab-agent")
+
+_last_notes: dict[str, str] = {}
+
+
+def _log_once(topic: str, message: str) -> None:
+    """Log a condition only when it changes, so a 10 s heartbeat does not flood the log."""
+    if _last_notes.get(topic) != message:
+        _last_notes[topic] = message
+        if message:
+            logger.info(message)
+
+
+def _run(argv: list[str], timeout_sec: float = 5.0) -> str | None:
+    """Run a local read-only command without a shell; return stdout or None on failure."""
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+@dataclass(frozen=True)
+class LocalAccount:
+    """Account from /etc/passwd that can open a login shell."""
+
+    user: str
+    uid: int
+    home: str
+    shell: str
+    is_admin: bool
+
+
+@dataclass
+class SshdState:
+    """Effective sshd settings merged over daemons and `Match` blocks."""
+
+    running: bool = False
+    config_known: bool = False
+    config_ports: list[int] = field(default_factory=list)
+    password_authentication: bool | None = None
+    permit_root_login: str | None = None
+    pubkey_authentication: bool | None = None
+    key_patterns: dict[str, list[str]] = field(default_factory=dict)
+    config_files: list[str] = field(default_factory=lambda: [SSHD_CONFIG_PATH])
+
+
+@dataclass(frozen=True)
+class WatchSet:
+    """Files and directories whose metadata reveals a local change."""
+
+    files: tuple[str, ...] = ()
+    dirs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Ack:
+    """Backend answer to a report; `probe_targets=None` means the field was absent."""
+
+    probe_targets: list[Any] | None = None
+    report_now: bool = False
 
 
 def _sanitize_text(value: str | None, max_len: int) -> str | None:
@@ -237,14 +330,20 @@ def _split_addr_port(raw_local: str) -> tuple[str, int] | None:
     return addr, port
 
 
-def _infer_service_name(port: int, proc_name: str | None) -> str:
-    """Map port or process name to a concise anonymized service label."""
+def _infer_service_name(
+    port: int, proc_name: str | None, ssh_ports: frozenset[int] = frozenset()
+) -> str:
+    """Map a listener to a service label; the sshd process wins over the port number."""
+    low = proc_name.lower() if proc_name else ""
+    if "sshd" in low or low == "dropbear":
+        return "ssh"
+    if not low and port in ssh_ports:
+        return "ssh"
+    if low and port == 22:
+        return low[:64]
     if port in SERVICE_BY_PORT:
         return SERVICE_BY_PORT[port]
-    if proc_name:
-        low = proc_name.lower()
-        if "sshd" in low:
-            return "ssh"
+    if low:
         if "postgres" in low:
             return "db"
         if any(name in low for name in ("uvicorn", "gunicorn", "nginx", "httpd")):
@@ -253,24 +352,14 @@ def _infer_service_name(port: int, proc_name: str | None) -> str:
     return f"tcp-{port}"
 
 
-def _parse_ss_listeners() -> list[tuple[str, int, str]]:
+def _parse_ss_listeners(ssh_ports: frozenset[int] = frozenset()) -> list[Listener]:
     """Return list of (bind_address, port, service) from `ss -tlnp`."""
-    try:
-        proc = subprocess.run(
-            ["ss", "-tlnp"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return _parse_proc_net_tcp()
+    stdout = _run(["ss", "-tlnp"])
+    if stdout is None:
+        return _parse_proc_net_tcp(ssh_ports)
 
-    if proc.returncode != 0:
-        return _parse_proc_net_tcp()
-
-    listeners: list[tuple[str, int, str]] = []
-    for line in proc.stdout.splitlines():
+    listeners: list[Listener] = []
+    for line in stdout.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("State"):
             continue
@@ -281,13 +370,13 @@ def _parse_ss_listeners() -> list[tuple[str, int, str]]:
         if parsed is None:
             continue
         bind_addr, port = parsed
-        match = PROC_NAME_RE.search(stripped)
-        proc_name = match.group(1) if match else None
-        listeners.append((bind_addr, port, _infer_service_name(port, proc_name)))
+        names = PROC_NAMES_RE.findall(stripped)
+        proc_name = next((n for n in names if "sshd" in n), names[0] if names else None)
+        listeners.append((bind_addr, port, _infer_service_name(port, proc_name, ssh_ports)))
     return listeners
 
 
-def _parse_proc_net_tcp() -> list[tuple[str, int, str]]:
+def _parse_proc_net_tcp(ssh_ports: frozenset[int] = frozenset()) -> list[Listener]:
     """Fallback TCP listener reader from /proc/net/tcp when `ss` is unavailable."""
     listeners: list[tuple[str, int, str]] = []
     proc_path = Path("/proc/net/tcp")
@@ -310,7 +399,7 @@ def _parse_proc_net_tcp() -> list[tuple[str, int, str]]:
         except ValueError:
             continue
         if 1 <= port <= 65535:
-            listeners.append((addr, port, _infer_service_name(port, None)))
+            listeners.append((addr, port, _infer_service_name(port, None, ssh_ports)))
     return listeners
 
 
@@ -318,9 +407,10 @@ def collect_listening_services(
     local_ipv4s: list[tuple[str, ipaddress.IPv4Address]],
     app_networks: dict[str, ipaddress.IPv4Network],
     mgmt_network: ipaddress.IPv4Network,
-) -> tuple[list[dict[str, Any]], list[tuple[str, int, str]]]:
+    ssh_ports: frozenset[int] = frozenset(),
+) -> tuple[list[dict[str, Any]], list[Listener]]:
     """Collect open TCP listening services mapped to application zones (excluding mgmt)."""
-    raw_listeners = _parse_ss_listeners()
+    raw_listeners = _parse_ss_listeners(ssh_ports)
 
     active_app_zones = sorted(
         {
@@ -389,76 +479,285 @@ def collect_listening_services(
     return services, raw_listeners
 
 
-def _is_sshd_running() -> bool:
-    """Check if an sshd daemon process is running via /proc."""
-    proc_root = Path("/proc")
-    if proc_root.is_dir():
-        for entry in proc_root.iterdir():
-            if not entry.name.isdigit():
-                continue
-            comm_path = entry / "comm"
-            try:
-                if comm_path.read_text(encoding="utf-8", errors="ignore").strip() == "sshd":
-                    return True
-            except OSError:
-                continue
+def read_local_accounts(
+    passwd_path: Path | None = None, group_path: Path | None = None
+) -> list[LocalAccount]:
+    """List accounts able to log in: a real shell and uid 0 or a regular uid (>= 1000)."""
     try:
-        proc = subprocess.run(
-            ["pgrep", "-x", "sshd"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
+        passwd_lines = (
+            (passwd_path or PASSWD_PATH).read_text(encoding="utf-8", errors="ignore").splitlines()
         )
-        return proc.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def collect_sshd_config() -> dict[str, Any]:
-    """Collect effective non-secret sshd configuration via `sshd -T`."""
-    running = _is_sshd_running()
-    ports: list[int] = []
-    password_auth = False
-    permit_root_login = "no"
-    pubkey_auth = True
-
+    except OSError:
+        return []
     try:
-        proc = subprocess.run(
-            ["sshd", "-T"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
+        group_lines = (
+            (group_path or GROUP_PATH).read_text(encoding="utf-8", errors="ignore").splitlines()
         )
-    except (OSError, subprocess.SubprocessError):
-        proc = None
+    except OSError:
+        group_lines = []
 
-    if proc is not None and proc.returncode == 0:
-        for line in proc.stdout.splitlines():
-            parts = line.strip().split(None, 1)
-            if len(parts) != 2:
+    admin_gids: set[str] = set()
+    admin_members: set[str] = set()
+    for line in group_lines:
+        parts = line.split(":")
+        if len(parts) >= 4 and parts[0] in ADMIN_GROUPS:
+            admin_gids.add(parts[2])
+            admin_members.update(name.strip() for name in parts[3].split(",") if name.strip())
+
+    accounts: list[LocalAccount] = []
+    for line in passwd_lines:
+        parts = line.split(":")
+        if len(parts) != 7 or not parts[0] or not parts[2].isdigit():
+            continue
+        user, _, uid_raw, gid, _, home, shell = parts
+        uid = int(uid_raw)
+        shell = shell.strip() or "/bin/sh"  # an empty field means the system default shell
+        if user == "nobody" or uid == 65534 or 0 < uid < 1000:
+            continue
+        if os.path.basename(shell) in NON_LOGIN_SHELLS:
+            continue
+        is_admin = uid == 0 or gid in admin_gids or user in admin_members
+        accounts.append(LocalAccount(user[:64], uid, home or "/", shell, is_admin))
+    return accounts
+
+
+def _password_login_state(user: str) -> str:
+    """Translate `passwd -S` into a coarse state; password data itself is never read here.
+
+    NP (empty password) stays `unknown`: sshd refuses empty passwords by default.
+    """
+    stdout = _run(["passwd", "-S", user], timeout_sec=3)
+    fields = stdout.split() if stdout else []
+    if len(fields) < 2 or fields[0] != user:
+        return "unknown"
+    return {"P": "enabled", "PS": "enabled", "L": "locked", "LK": "locked"}.get(
+        fields[1], "unknown"
+    )
+
+
+def collect_local_accounts(accounts: Sequence[LocalAccount]) -> list[dict[str, Any]]:
+    """Describe login accounts without any password material."""
+    return [
+        {
+            "user": account.user,
+            "is_admin": account.is_admin,
+            "login_shell": True,
+            "pwd_login": _password_login_state(account.user),
+        }
+        for account in accounts
+    ]
+
+
+def _sshd_process_titles() -> list[str]:
+    """Return command lines of live sshd processes (zombies are ignored)."""
+    titles: list[str] = []
+    for comm_path in glob.glob("/proc/[0-9]*/comm"):
+        proc_dir = Path(comm_path).parent
+        try:
+            if Path(comm_path).read_text(encoding="utf-8", errors="ignore").strip() != "sshd":
                 continue
-            key, val = parts[0].lower(), parts[1].strip()
-            if key == "port" and val.isdigit():
-                port_num = int(val)
-                if 1 <= port_num <= 65535 and port_num not in ports:
-                    ports.append(port_num)
-            elif key == "passwordauthentication":
-                password_auth = val.lower() == "yes"
-            elif key == "permitrootlogin":
-                permit_root_login = val.lower()
-            elif key == "pubkeyauthentication":
-                pubkey_auth = val.lower() == "yes"
+            stat = (proc_dir / "stat").read_text(encoding="utf-8", errors="ignore")
+            if stat.rsplit(")", 1)[-1].split()[:1] == ["Z"]:
+                continue
+            raw = (proc_dir / "cmdline").read_bytes()
+        except OSError:
+            continue
+        titles.append(raw.replace(b"\0", b" ").decode("utf-8", errors="ignore").strip())
+    return titles
+
+
+def _daemon_options(title: str) -> tuple[str, ...]:
+    """Extract -f/-p/-o options of an sshd listener so `sshd -T` sees the same settings."""
+    match = SSHD_TITLE_RE.match(title)
+    if match is None:
+        return ()
+    try:
+        tokens = shlex.split(match.group(1))
+    except ValueError:
+        tokens = match.group(1).split()
+    options: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        flag = tokens[idx]
+        idx += 1
+        if flag not in ("-f", "-p", "-o") or idx >= len(tokens):
+            continue
+        value = tokens[idx]
+        idx += 1
+        if flag == "-o" and "=" not in value and idx < len(tokens):
+            value = f"{value}={tokens[idx]}"  # quoting is lost in the process title
+            idx += 1
+        options += [flag, value]
+    return tuple(options)
+
+
+def _config_lines(path: str, depth: int = 0) -> Iterable[str]:
+    """Yield sshd_config lines including files pulled in by `Include`."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        yield line
+        include = INCLUDE_LINE_RE.match(line)
+        if include is None or depth >= 4:
+            continue
+        for pattern in include.group(1).split():
+            pattern = pattern.strip('"')
+            if not pattern.startswith("/"):
+                pattern = f"/etc/ssh/{pattern}"
+            for nested in sorted(glob.glob(pattern)):
+                yield from _config_lines(nested, depth + 1)
+
+
+def _config_has_match(path: str) -> bool:
+    return any(MATCH_LINE_RE.match(line) for line in _config_lines(path))
+
+
+def _effective_sshd(
+    options: Sequence[str], connection: str | None = None
+) -> dict[str, list[str]] | None:
+    """Run `sshd -T` (optionally for one connection) and return lower-cased directives."""
+    argv = ["sshd", "-T", *options]
+    if connection is not None:
+        argv += ["-C", connection]
+    stdout = _run(argv)
+    if stdout is None:
+        return None
+    values: dict[str, list[str]] = {}
+    for line in stdout.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2:
+            values.setdefault(parts[0].lower(), []).append(parts[1].strip())
+    return values
+
+
+def _flag(values: dict[str, list[str]], key: str, default: str) -> bool:
+    return values.get(key, [default])[0].lower() == "yes"
+
+
+def _accepts_password(values: dict[str, list[str]]) -> bool:
+    """Password login works directly or through PAM keyboard-interactive."""
+    return _flag(values, "passwordauthentication", "yes") or (
+        _flag(values, "kbdinteractiveauthentication", "no") and _flag(values, "usepam", "no")
+    )
+
+
+ROOT_LOGIN_ORDER: tuple[str, ...] = ("no", "forced-commands-only", "prohibit-password", "yes")
+
+
+def _root_login(values: dict[str, list[str]]) -> str:
+    raw = values.get("permitrootlogin", ["prohibit-password"])[0].lower()
+    return "prohibit-password" if raw == "without-password" else raw
+
+
+def _most_permissive_root(options: Iterable[str]) -> str:
+    return max(
+        options, key=lambda v: ROOT_LOGIN_ORDER.index(v) if v in ROOT_LOGIN_ORDER else -1
+    )
+
+
+def query_sshd(
+    accounts: Sequence[LocalAccount], connections: Sequence[tuple[str, str]]
+) -> SshdState:
+    """Read effective sshd settings for every running daemon.
+
+    `connections` are (peer_ip, local_ip) pairs of the lab. They matter only when the
+    configuration has `Match` blocks: one node-wide flag cannot express a per-user answer, so
+    the most permissive value is reported (an extra warning is safer than a missed path).
+    """
+    titles = _sshd_process_titles()
+    state = SshdState(running=bool(titles))
+    daemons = sorted({_daemon_options(title) for title in titles if SSHD_TITLE_RE.match(title)})
+    results: list[dict[str, list[str]]] = []
+    per_user: dict[str, list[dict[str, list[str]]]] = {}
+    failed = False
+
+    for options in daemons or [()]:
+        base = _effective_sshd(options)
+        if base is None:
+            failed = True
+            continue
+        for raw in base.get("port", []):
+            if raw.isdigit() and int(raw) not in state.config_ports:
+                state.config_ports.append(int(raw))
+        config_path = options[options.index("-f") + 1] if "-f" in options else SSHD_CONFIG_PATH
+        if config_path not in state.config_files:
+            state.config_files.append(config_path)
+
+        scoped: list[dict[str, list[str]]] = []
+        if _config_has_match(config_path):
+            port = base.get("port", ["22"])[0]
+            for account in accounts:
+                for peer_ip, local_ip in connections or [("127.0.0.1", "127.0.0.1")]:
+                    spec = (
+                        f"user={account.user},host={peer_ip},addr={peer_ip},"
+                        f"laddr={local_ip},lport={port}"
+                    )
+                    values = _effective_sshd(options, spec)
+                    if values is not None:
+                        scoped.append(values)
+                        per_user.setdefault(account.user, []).append(values)
+        if not scoped:
+            scoped = [base]
+            for account in accounts:
+                per_user.setdefault(account.user, []).append(base)
+        results += scoped
+
+    for user, variants in per_user.items():
+        patterns: list[str] = []
+        for values in variants:
+            for pattern in values.get("authorizedkeysfile", [""])[0].split():
+                if pattern not in patterns:
+                    patterns.append(pattern)
+        state.key_patterns[user] = patterns or list(DEFAULT_AUTHORIZED_KEYS_FILES)
+
+    if failed or not results:
+        _log_once("sshd", "sshd -T failed: settings are reported as unknown")
+        return state
+
+    passwords = {_accepts_password(values) for values in results}
+    pubkeys = {_flag(values, "pubkeyauthentication", "yes") for values in results}
+    root_values = per_user.get("root") or results
+    root_logins = {_root_login(values) for values in root_values}
+    state.config_known = True
+    state.password_authentication = True in passwords
+    state.pubkey_authentication = True in pubkeys
+    state.permit_root_login = _most_permissive_root(sorted(root_logins))
+    mixed = [
+        name
+        for name, options in (
+            ("PasswordAuthentication", passwords),
+            ("PubkeyAuthentication", pubkeys),
+            ("PermitRootLogin", root_logins),
+        )
+        if len(options) > 1
+    ]
+    _log_once(
+        "sshd",
+        f"sshd settings differ by user, address or daemon ({', '.join(mixed)}): "
+        "the most permissive value is reported"
+        if mixed
+        else "",
+    )
+    return state
+
+
+def sshd_report(state: SshdState, listeners: Sequence[Listener]) -> dict[str, Any]:
+    """Build the contract section; live listeners win over ports from the config file."""
+    live_ports = sorted({port for _, port, service in listeners if service == "ssh"})
+    ports = live_ports if state.running and live_ports else list(state.config_ports)
+    if state.running and state.config_known and set(ports) != set(state.config_ports):
+        _log_once("sshd-ports", "sshd_config ports differ from live listeners: reload is pending")
     else:
-        ports = []
-
+        _log_once("sshd-ports", "")
     return {
-        "running": running,
+        "running": state.running,
         "ports": ports,
-        "password_authentication": password_auth,
-        "permit_root_login": permit_root_login,
-        "pubkey_authentication": pubkey_auth,
+        "config_known": state.config_known,
+        "password_authentication": state.password_authentication,
+        "permit_root_login": state.permit_root_login,
+        "pubkey_authentication": state.pubkey_authentication,
     }
 
 
@@ -529,7 +828,7 @@ def _split_csv_unquoted(text: str) -> list[str]:
 
 
 def _extract_from_restrictions(options_str: str) -> list[str]:
-    """Extract `from=...` address restrictions from SSH key options."""
+    """Extract `from=...` patterns; order and `!` negations are kept for OpenSSH semantics."""
     restrictions: list[str] = []
     for opt in _split_csv_unquoted(options_str):
         if opt.lower().startswith("from="):
@@ -541,6 +840,18 @@ def _extract_from_restrictions(options_str: str) -> list[str]:
                 if cleaned:
                     restrictions.append(cleaned)
     return restrictions
+
+
+def _is_certificate_authority(line: str) -> bool:
+    """`cert-authority` lines trust a CA, not the listed key itself."""
+    options: list[str] = []
+    for token in _tokenize_authorized_key_line(line.strip()):
+        if _is_ssh_key_type(token):
+            break
+        options.append(token)
+    return any(
+        opt.lower() == "cert-authority" for opt in _split_csv_unquoted(" ".join(options))
+    )
 
 
 def _compute_pubkey_sha256(key_b64: str) -> str | None:
@@ -592,44 +903,64 @@ def _parse_pubkey_line(line: str) -> tuple[str, str | None, list[str]] | None:
     return key_id, comment, from_restrictions
 
 
-def collect_authorized_keys() -> list[dict[str, Any]]:
-    """Collect trusted public keys from ops and root authorized_keys files."""
+def authorized_keys_paths(account: LocalAccount, patterns: Sequence[str]) -> list[str]:
+    """Expand AuthorizedKeysFile patterns (%h, %u, %U, %%) the way sshd does."""
+    tokens = {"%%": "%", "%h": account.home, "%u": account.user, "%U": str(account.uid)}
+    paths: list[str] = []
+    for pattern in patterns:
+        if pattern.lower() == "none":
+            continue
+        path = re.sub(r"%[%huU]", lambda m: tokens[m.group(0)], pattern)
+        if not path.startswith("/"):
+            path = f"{account.home.rstrip('/')}/{path}"
+        if path not in paths:
+            paths.append(path)
+    return paths
+
+
+def collect_authorized_keys(
+    accounts: Sequence[LocalAccount], key_patterns: dict[str, list[str]]
+) -> list[dict[str, Any]]:
+    """Collect trusted public keys of every login account."""
     entries: list[dict[str, Any]] = []
-    for target_user, raw_path in AUTHORIZED_KEYS_TARGETS:
-        path = Path(raw_path)
-        if not path.is_file():
-            continue
-        try:
-            content = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        for line in content.splitlines():
-            parsed = _parse_pubkey_line(line)
-            if parsed is None:
+    for account in accounts:
+        patterns = key_patterns.get(account.user) or list(DEFAULT_AUTHORIZED_KEYS_FILES)
+        for raw_path in authorized_keys_paths(account, patterns):
+            path = Path(raw_path)
+            try:
+                if not path.is_file():
+                    continue
+                content = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
                 continue
-            key_id, comment, from_restrictions = parsed
-            entries.append(
-                {
-                    "target_user": target_user,
-                    "key_id": key_id[:128],
-                    "key_comment": comment,
-                    "from_restrictions": from_restrictions,
-                    "source_path": raw_path,
-                }
-            )
+            for line in content.splitlines():
+                parsed = _parse_pubkey_line(line)
+                if parsed is None or _is_certificate_authority(line):
+                    continue
+                key_id, comment, from_restrictions = parsed
+                entries.append(
+                    {
+                        "target_user": account.user,
+                        "key_id": key_id[:128],
+                        "key_comment": comment,
+                        "from_restrictions": from_restrictions,
+                        "target_is_admin": account.is_admin,
+                        "source_path": raw_path[:256],
+                    }
+                )
     return entries
 
 
-def collect_public_key_identities(lab_keys_dir: Path) -> list[dict[str, Any]]:
-    """Collect node public key identities strictly from `*.pub` files in lab_keys_dir."""
+def _collect_lab_labels(lab_keys_dir: Path) -> list[dict[str, Any]]:
+    """Read node key labels from `*.pub` files placed by the lab itself."""
     identities: list[dict[str, Any]] = []
     if not lab_keys_dir.is_dir():
         return identities
 
     for pub_path in sorted(lab_keys_dir.glob("*.pub")):
-        if not pub_path.is_file():
-            continue
         try:
+            if not pub_path.is_file():
+                continue
             content = pub_path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
@@ -653,12 +984,98 @@ def collect_public_key_identities(lab_keys_dir: Path) -> list[dict[str, Any]]:
                     "user": user,
                     "key_id": key_id[:128],
                     "key_comment": comment,
+                    "requires_admin": False,
+                    "origin": "lab_label",
                 }
             )
     return identities
 
 
-def _probe_tcp(target_ip: str, port: int, timeout_sec: float = 1.0) -> bool:
+def _is_private_key_file(path: Path) -> bool:
+    """Detect a private key by its first line only; the body is not read."""
+    try:
+        if not path.is_file():
+            return False
+        with path.open("rb", buffering=0) as fh:
+            return PRIVATE_KEY_HEADER_RE.match(fh.readline(80)) is not None
+    except OSError:
+        return False
+
+
+def _public_half(path: Path) -> tuple[str, str | None] | None:
+    """Return (fingerprint, comment) of a key pair without touching the private body.
+
+    `ssh-keygen -l` prints the public fingerprint only. Encrypted PEM files hide the public
+    half, then the neighbouring `.pub` of the same pair is used.
+    """
+    stdout = _run(["ssh-keygen", "-l", "-E", "sha256", "-f", str(path)], timeout_sec=3)
+    match = KEYGEN_LINE_RE.match(stdout.splitlines()[0].strip()) if stdout else None
+    if match is not None:
+        comment = match.group(2).strip()
+        if comment == "no comment":
+            comment = ""
+        return match.group(1), _sanitize_text(comment, 128) or None
+    try:
+        content = Path(f"{path}.pub").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    for line in content.splitlines():
+        parsed = _parse_pubkey_line(line)
+        if parsed is not None:
+            return parsed[0], parsed[1]
+    return None
+
+
+def _collect_ssh_dir_keys(account: LocalAccount) -> list[dict[str, Any]]:
+    """Report key pairs lying in the account's ~/.ssh (a lone `.pub` is not possession)."""
+    ssh_dir = Path(account.home) / ".ssh"
+    try:
+        names = sorted(os.listdir(ssh_dir))
+    except OSError:
+        return []
+    admin_only = account.uid == 0 or ssh_dir.is_relative_to("/root")
+    identities: list[dict[str, Any]] = []
+    for name in names:
+        path = ssh_dir / name
+        if not _is_private_key_file(path):
+            continue
+        if len(identities) >= MAX_KEY_FILES_PER_ACCOUNT:
+            break
+        public = _public_half(path)
+        if public is None:
+            _log_once(f"key:{path}", f"Key file {path} found, but its fingerprint is unavailable")
+            continue
+        identities.append(
+            {
+                "user": account.user,
+                "key_id": public[0],
+                "key_comment": public[1],
+                "requires_admin": admin_only,
+                "origin": "ssh_dir",
+            }
+        )
+    return identities
+
+
+def collect_public_key_identities(
+    lab_keys_dir: Path, accounts: Sequence[LocalAccount]
+) -> list[dict[str, Any]]:
+    """Collect keys available on the node, one entry per fingerprint.
+
+    The same key readable by an ordinary user makes the admin-only copy irrelevant.
+    """
+    found = _collect_lab_labels(lab_keys_dir)
+    for account in accounts:
+        found += _collect_ssh_dir_keys(account)
+    best: dict[str, dict[str, Any]] = {}
+    for item in found:
+        known = best.get(item["key_id"])
+        if known is None or (known["requires_admin"] and not item["requires_admin"]):
+            best[item["key_id"]] = item
+    return list(best.values())
+
+
+def _probe_tcp(target_ip: str, port: int, timeout_sec: float = PROBE_TIMEOUT_SEC) -> bool:
     """Attempt a TCP connect to target_ip:port with bounded timeout."""
     try:
         with socket.create_connection((target_ip, port), timeout=timeout_sec):
@@ -667,67 +1084,96 @@ def _probe_tcp(target_ip: str, port: int, timeout_sec: float = 1.0) -> bool:
         return False
 
 
-def collect_peer_reachability(
+def normalize_probe_targets(
+    raw_targets: Iterable[Any], inventory: dict[str, Any], node_id: str
+) -> list[ProbeKey]:
+    """Keep valid targets on registered peers only: the agent never probes outside the lab."""
+    known = {
+        str(node.get("id")) for node in inventory.get("nodes", []) if isinstance(node, dict)
+    } - {node_id}
+    targets: list[ProbeKey] = []
+    for item in raw_targets:
+        if not isinstance(item, dict):
+            continue
+        port, peer_id = item.get("port"), item.get("node_id")
+        if peer_id not in known or not isinstance(port, int) or isinstance(port, bool):
+            continue
+        if not 1 <= port <= 65535:
+            continue
+        service = str(item.get("service") or _infer_service_name(port, None))[:64]
+        target = (str(peer_id), port, service)
+        if target not in targets:
+            targets.append(target)
+        if len(targets) >= MAX_PROBE_TARGETS:
+            break
+    return targets
+
+
+def build_probe_plan(
     node_id: str,
     inventory: dict[str, Any],
     app_networks: dict[str, ipaddress.IPv4Network],
-) -> list[dict[str, Any]]:
-    """Probe TCP connectivity (1s timeout) to peers in shared application networks."""
+    local_ipv4s: Sequence[tuple[str, ipaddress.IPv4Address]],
+    targets: Sequence[ProbeKey],
+) -> list[tuple[str, str, str, int, str]]:
+    """List (network, peer, ip, port, service) probes: base ports plus requested targets.
+
+    Networks come from the inventory and from actual interfaces, so an interface added by hand
+    is noticed too.
+    """
     nodes = [n for n in inventory.get("nodes", []) if isinstance(n, dict)]
-    current_node = next((n for n in nodes if n.get("id") == node_id), None)
-    if current_node is None:
+    current = next((n for n in nodes if n.get("id") == node_id), None)
+    if current is None:
         return []
+    my_nets = {str(net) for net in current.get("app_networks", [])} | {
+        net_id
+        for net_id, cidr in app_networks.items()
+        if any(addr in cidr for _, addr in local_ipv4s)
+    }
+    services: dict[str, dict[int, str]] = {}
+    for peer in nodes:
+        peer_id = str(peer.get("id", "")).strip()
+        if peer_id and peer_id != node_id:
+            services[peer_id] = dict(PROBE_PORTS)
+    for peer_id, port, service in targets:
+        if peer_id in services:
+            services[peer_id][port] = service
 
-    my_app_nets = [
-        str(net_id)
-        for net_id in current_node.get("app_networks", [])
-        if str(net_id) in app_networks
-    ]
-    if not my_app_nets:
-        return []
-
-    tasks: list[tuple[str, str, str, int, str]] = []
-    for net_id in my_app_nets:
+    plan: list[tuple[str, str, str, int, str]] = []
+    for net_id in sorted(my_nets & set(app_networks)):
         for peer in nodes:
             peer_id = str(peer.get("id", "")).strip()
-            if not peer_id or peer_id == node_id:
-                continue
             addresses = peer.get("addresses")
-            if not isinstance(addresses, dict):
+            if peer_id not in services or not isinstance(addresses, dict):
                 continue
-            target_ip = str(addresses.get(net_id, "")).strip()
+            target_ip = str(addresses.get(net_id) or "").strip()
             if not target_ip:
                 continue
-            for port, service in PROBE_PORTS:
-                tasks.append((net_id, peer_id, target_ip, port, service))
+            for port, service in sorted(services[peer_id].items()):
+                plan.append((net_id, peer_id, target_ip, port, service))
+    return plan
 
-    if not tasks:
+
+def collect_peer_reachability(
+    plan: Sequence[tuple[str, str, str, int, str]],
+) -> list[dict[str, Any]]:
+    """Probe TCP connectivity to lab peers in parallel."""
+    if not plan:
         return []
-
-    results: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=min(16, len(tasks))) as pool:
-        future_map = {
-            pool.submit(_probe_tcp, target_ip, port, 1.0): (net_id, peer_id, port, service)
-            for net_id, peer_id, target_ip, port, service in tasks
+    with ThreadPoolExecutor(max_workers=min(96, len(plan))) as pool:
+        outcomes = list(pool.map(lambda task: _probe_tcp(task[2], task[3]), plan))
+    results = [
+        {
+            "network": net_id[:32],
+            "target_node": peer_id[:64],
+            "port": port,
+            "service": service[:64],
+            "reachable": reachable,
         }
-        for future in as_completed(future_map):
-            net_id, peer_id, port, service = future_map[future]
-            try:
-                reachable = bool(future.result())
-            except Exception:
-                reachable = False
-            results.append(
-                {
-                    "network": net_id[:32],
-                    "target_node": peer_id[:64],
-                    "port": port,
-                    "service": service[:64],
-                    "reachable": reachable,
-                }
-            )
-
+        for (net_id, peer_id, _, port, service), reachable in zip(plan, outcomes, strict=True)
+    ]
     results.sort(
-        key=lambda item: (str(item["network"]), str(item["target_node"]), int(item["port"]))
+        key=lambda item: (str(item["network"]), str(item["target_node"]), int(str(item["port"])))
     )
     return results
 
@@ -826,45 +1272,139 @@ def check_mgmt_isolation(
     return True, "Изоляция mgmt соблюдена: маршрутизация и прикладные службы не смешиваются с mgmt"
 
 
-def build_report(
-    inventory_path: Path,
-    lab_keys_dir: Path,
-) -> dict[str, Any]:
-    """Collect all anonymized local node facts into an AgentNodeReport dict."""
-    inventory = _load_inventory(inventory_path)
-    node_id, agent_id = _resolve_node_identity(inventory)
-    app_networks, mgmt_network = _extract_networks(inventory)
-    local_ipv4s = _get_local_ipv4_interfaces()
+def _stat_key(path: str) -> tuple[Any, ...]:
+    try:
+        info = os.stat(path)
+    except OSError:
+        return (path, None)
+    return (path, info.st_mtime_ns, info.st_size, info.st_ino, info.st_mode, info.st_uid)
 
-    listening_services, raw_listeners = collect_listening_services(
-        local_ipv4s, app_networks, mgmt_network
-    )
-    sshd_config = collect_sshd_config()
-    authorized_keys = collect_authorized_keys()
-    public_key_identities = collect_public_key_identities(lab_keys_dir)
-    peer_reachability = collect_peer_reachability(node_id, inventory, app_networks)
-    mgmt_isolation_ok, mgmt_isolation_notes = check_mgmt_isolation(
-        node_id,
-        local_ipv4s,
-        app_networks,
-        mgmt_network,
-        inventory,
-        raw_listeners,
-    )
 
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "node_id": node_id,
-        "agent_id": agent_id,
-        "reported_at": datetime.now(UTC).isoformat(),
-        "listening_services": listening_services,
-        "sshd_config": sshd_config,
-        "authorized_keys": authorized_keys,
-        "public_key_identities": public_key_identities,
-        "peer_reachability": peer_reachability,
-        "mgmt_isolation_ok": mgmt_isolation_ok,
-        "mgmt_isolation_notes": mgmt_isolation_notes,
-    }
+def _listener_lines() -> tuple[str, ...]:
+    """Local addresses of listening TCP sockets, read without spawning a process."""
+    found: set[str] = set()
+    for proc_path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            lines = Path(proc_path).read_text(encoding="ascii", errors="ignore").splitlines()
+        except OSError:
+            continue
+        for line in lines[1:]:
+            parts = line.split()
+            if len(parts) > 3 and parts[3] == "0A":
+                found.add(parts[1])
+    return tuple(sorted(found))
+
+
+def _route_lines() -> tuple[str, ...]:
+    """Connected networks: changes when an interface is attached or detached."""
+    try:
+        lines = Path("/proc/net/route").read_text(encoding="ascii", errors="ignore").splitlines()
+    except OSError:
+        return ()
+    return tuple(sorted(" ".join(p[:2] + p[7:8]) for p in (ln.split() for ln in lines[1:])))
+
+
+def state_signature(watched: WatchSet) -> tuple[Any, ...]:
+    """Cheap fingerprint of local state: file metadata, listeners and routes."""
+    items: list[Any] = [_stat_key(path) for path in watched.files]
+    for directory in watched.dirs:
+        items.append(_stat_key(directory))
+        try:
+            names = sorted(os.listdir(directory))[:256]
+        except OSError:
+            continue
+        items += [_stat_key(os.path.join(directory, name)) for name in names]
+    return (tuple(items), _listener_lines(), _route_lines())
+
+
+class NodeCollector:
+    """Collects reports and knows which files to watch between them."""
+
+    def __init__(self, inventory_path: Path, lab_keys_dir: Path) -> None:
+        self.inventory_path = inventory_path
+        self.lab_keys_dir = lab_keys_dir
+        self.sshd = SshdState()
+
+    def signature(self) -> tuple[Any, ...]:
+        """Fingerprint of everything a report depends on, cheap enough for every second."""
+        # The /etc directory itself changes when account tools replace their files in it.
+        files = [str(PASSWD_PATH), str(GROUP_PATH), "/etc", *self.sshd.config_files]
+        dirs = [f"{SSHD_CONFIG_PATH}.d", str(self.lab_keys_dir)]
+        for account in read_local_accounts():
+            patterns = self.sshd.key_patterns.get(account.user) or DEFAULT_AUTHORIZED_KEYS_FILES
+            files += authorized_keys_paths(account, patterns)
+            dirs.append(f"{account.home.rstrip('/')}/.ssh")
+        return state_signature(WatchSet(tuple(files), tuple(dirs)))
+
+    def collect(self, targets: Sequence[ProbeKey] = ()) -> tuple[dict[str, Any], set[ProbeKey]]:
+        """Collect one anonymized AgentNodeReport and the set of probed (node, port, service)."""
+        # Stamped first: the report must not look newer than the state it describes.
+        reported_at = datetime.now(UTC)
+        inventory = _load_inventory(self.inventory_path)
+        node_id, agent_id = _resolve_node_identity(inventory)
+        app_networks, mgmt_network = _extract_networks(inventory)
+        local_ipv4s = _get_local_ipv4_interfaces()
+        accounts = read_local_accounts()
+
+        self.sshd = query_sshd(accounts, _lab_connections(inventory, app_networks, local_ipv4s))
+        ssh_ports = frozenset(self.sshd.config_ports if self.sshd.running else ())
+        listening_services, raw_listeners = collect_listening_services(
+            local_ipv4s, app_networks, mgmt_network, ssh_ports
+        )
+        plan = build_probe_plan(node_id, inventory, app_networks, local_ipv4s, targets)
+        mgmt_isolation_ok, mgmt_isolation_notes = check_mgmt_isolation(
+            node_id, local_ipv4s, app_networks, mgmt_network, inventory, raw_listeners
+        )
+        report = {
+            "schema_version": SCHEMA_VERSION,
+            "node_id": node_id,
+            "agent_id": agent_id,
+            "reported_at": reported_at.isoformat(),
+            "listening_services": listening_services,
+            "sshd_config": sshd_report(self.sshd, raw_listeners),
+            "authorized_keys": collect_authorized_keys(accounts, self.sshd.key_patterns),
+            "public_key_identities": collect_public_key_identities(self.lab_keys_dir, accounts),
+            "local_accounts": collect_local_accounts(accounts),
+            "peer_reachability": collect_peer_reachability(plan),
+            "mgmt_isolation_ok": mgmt_isolation_ok,
+            "mgmt_isolation_notes": mgmt_isolation_notes,
+        }
+        probed = {(peer_id, port, service) for _, peer_id, _, port, service in plan}
+        return report, probed | set(targets)
+
+
+def _lab_connections(
+    inventory: dict[str, Any],
+    app_networks: dict[str, ipaddress.IPv4Network],
+    local_ipv4s: Sequence[tuple[str, ipaddress.IPv4Address]],
+) -> list[tuple[str, str]]:
+    """List (peer_ip, local_ip) pairs over shared application networks for `sshd -T -C`."""
+    pairs: list[tuple[str, str]] = []
+    for net_id, cidr in app_networks.items():
+        local = next((str(addr) for _, addr in local_ipv4s if addr in cidr), None)
+        if local is None:
+            continue
+        for node in inventory.get("nodes", []):
+            addresses = node.get("addresses") if isinstance(node, dict) else None
+            peer = str(addresses.get(net_id) or "") if isinstance(addresses, dict) else ""
+            if peer and peer != local:
+                pairs.append((peer, local))
+    return pairs
+
+
+def parse_ack(body: bytes) -> Ack:
+    """Read optional ack fields; an older backend simply does not send them."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return Ack()
+    if not isinstance(data, dict):
+        return Ack()
+    targets = data.get("probe_targets")
+    return Ack(
+        probe_targets=targets if isinstance(targets, list) else None,
+        report_now=data.get("report_now") is True,
+    )
 
 
 def post_report(
@@ -872,8 +1412,8 @@ def post_report(
     agent_id: str,
     agent_token: str,
     report: dict[str, Any],
-) -> bool:
-    """Send anonymized report via HTTP POST to backend /api/v1/agent/reports."""
+) -> Ack | None:
+    """Send the report to /api/v1/agent/reports; None means it was not accepted."""
     endpoint = f"{backend_url.rstrip('/')}/api/v1/agent/reports"
     body = json.dumps(report, ensure_ascii=False).encode("utf-8")
     headers = {
@@ -884,23 +1424,82 @@ def post_report(
     req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
-            if 200 <= resp.status < 300:
-                logger.info(
-                    "Report accepted by backend (node=%s, status=%s, listeners=%d, peers=%d)",
-                    report["node_id"],
-                    resp.status,
-                    len(report["listening_services"]),
-                    len(report["peer_reachability"]),
-                )
-                return True
-            logger.warning("Unexpected backend HTTP status: %s", resp.status)
-            return False
+            logger.info(
+                "Report accepted by backend (node=%s, status=%s, listeners=%d, peers=%d)",
+                report["node_id"],
+                resp.status,
+                len(report["listening_services"]),
+                len(report["peer_reachability"]),
+            )
+            return parse_ack(resp.read(1_000_000))
     except urllib.error.HTTPError as exc:
         logger.warning("Backend rejected report (HTTP %s)", exc.code)
-        return False
+        return None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         logger.warning("Failed to send report to %s: %s", endpoint, exc)
-        return False
+        return None
+
+
+class AgentRunner:
+    """Heartbeat loop: reports every interval and right after a local change or a request.
+
+    Reports never start more often than once per MIN_REPORT_GAP_SEC.
+    """
+
+    def __init__(
+        self,
+        *,
+        collect: Callable[[list[ProbeKey]], tuple[dict[str, Any], set[ProbeKey]]],
+        send: Callable[[dict[str, Any]], Ack | None],
+        signature: Callable[[], Any],
+        interval_sec: float,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Any] = time.sleep,
+        should_stop: Callable[[], bool] = lambda: False,
+        normalize: Callable[[list[Any]], list[ProbeKey]] = list,
+    ) -> None:
+        self.collect = collect
+        self.send = send
+        self.signature = signature
+        self.interval_sec = interval_sec
+        self.clock = clock
+        self.sleep = sleep
+        self.should_stop = should_stop
+        self.normalize = normalize
+        self.targets: list[ProbeKey] = []
+
+    def _report_once(self) -> float:
+        """Collect and send one report; return the delay before the next one is due."""
+        try:
+            report, probed = self.collect(self.targets)
+            ack = self.send(report)
+        except Exception as exc:
+            logger.exception("Error while collecting/sending node report: %s", exc)
+            return min(RETRY_AFTER_FAILURE_SEC, self.interval_sec)
+        if ack is None:
+            return min(RETRY_AFTER_FAILURE_SEC, self.interval_sec)
+        if ack.probe_targets is not None:
+            self.targets = self.normalize(ack.probe_targets)
+        if ack.report_now or set(self.targets) - probed:
+            return MIN_REPORT_GAP_SEC
+        return self.interval_sec
+
+    def run(self) -> None:
+        while not self.should_stop():
+            started = self.clock()
+            # Taken before collection, so a change made meanwhile is still noticed afterwards.
+            seen = self.signature()
+            due = started + self._report_once()
+            while not self.should_stop():
+                earliest = started + MIN_REPORT_GAP_SEC
+                now = self.clock()
+                if now >= due:
+                    break
+                if now >= earliest and self.signature() != seen:
+                    logger.info("Local change detected, reporting immediately")
+                    break
+                wake_at = earliest if now < earliest else now + WATCH_TICK_SEC
+                self.sleep(max(0.01, min(due, wake_at) - now))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -929,42 +1528,38 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError:
         interval_sec = DEFAULT_INTERVAL_SEC
 
-    stop_requested = False
+    collector = NodeCollector(inventory_path, lab_keys_dir)
+    if args.dry_run:
+        report, _ = collector.collect()
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+
+    def _send(report: dict[str, Any]) -> Ack | None:
+        return post_report(backend_url, report["agent_id"], agent_token, report)
+
+    if args.once or os.environ.get("AGENT_ONCE", "").lower() in ("1", "true", "yes"):
+        report, _ = collector.collect()
+        return 0 if _send(report) is not None else 1
+
+    stop = threading.Event()
 
     def _handle_signal(_signum: int, _frame: Any) -> None:
-        nonlocal stop_requested
-        stop_requested = True
+        stop.set()
 
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    run_once = args.once or os.environ.get("AGENT_ONCE", "").lower() in ("1", "true", "yes")
-
-    while not stop_requested:
-        started = time.monotonic()
-        try:
-            report = build_report(inventory_path=inventory_path, lab_keys_dir=lab_keys_dir)
-            if args.dry_run:
-                print(json.dumps(report, ensure_ascii=False, indent=2))
-            else:
-                post_report(
-                    backend_url=backend_url,
-                    agent_id=report["agent_id"],
-                    agent_token=agent_token,
-                    report=report,
-                )
-        except Exception as exc:
-            logger.exception("Error while collecting/sending node report: %s", exc)
-
-        if run_once or stop_requested:
-            break
-
-        elapsed = time.monotonic() - started
-        sleep_remaining = max(0.5, interval_sec - elapsed)
-        deadline = time.monotonic() + sleep_remaining
-        while not stop_requested and time.monotonic() < deadline:
-            time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
-
+    inventory = _load_inventory(inventory_path)
+    node_id, _ = _resolve_node_identity(inventory)
+    AgentRunner(
+        collect=collector.collect,
+        send=_send,
+        signature=collector.signature,
+        interval_sec=interval_sec,
+        sleep=stop.wait,
+        should_stop=stop.is_set,
+        normalize=lambda raw: normalize_probe_targets(raw, inventory, node_id),
+    ).run()
     return 0
 
 
