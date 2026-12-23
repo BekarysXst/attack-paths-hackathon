@@ -11,7 +11,7 @@ import type { LabStore } from "../hooks/useLab";
 import { useSoloEffects } from "../hooks/usePreview";
 import { countOf, formatDateTime, joinNumbers } from "../lib/format";
 import { describeVerdict } from "../lib/verdict";
-import { measureTitle, operationName, operationStatus, pathTitle, stepsCount } from "../lib/words";
+import { humanize, measureTitle, operationName, operationStatus, pathTitle, stepsCount } from "../lib/words";
 
 interface PathsViewProps {
   store: LabStore;
@@ -42,8 +42,18 @@ export function PathsView({ store, canOperate, onRefused, open }: PathsViewProps
 
   if (!lab || !report) {
     return (
-      <Empty title={store.link === "lost" ? "Сервер анализа не отвечает" : "Собираем данные стенда"}>
-        <p>{freshness.detail}</p>
+      <Empty title={
+          store.link === "lost"
+            ? "Сервер анализа не отвечает"
+            : lab && !store.checking
+              ? "Проверок ещё не было"
+              : "Собираем данные стенда"
+        }>
+        <p>
+          {lab && store.link === "ok"
+            ? "Узлы пришлют свежие отчёты, и сервер найдёт пути до базы."
+            : freshness.detail}
+        </p>
         {lab && !report && canOperate && (
           <button
             type="button"
@@ -119,10 +129,11 @@ export function PathsView({ store, canOperate, onRefused, open }: PathsViewProps
         canOperate={canOperate}
         onConfirmed={() => void store.refresh()}
         onRefused={onRefused}
+        collapsed
       />
 
       <div className="main-grid">
-        <section className="panel" aria-label="Пути до базы">
+        <section className={`panel ${conditionalMode ? "tentative" : ""}`} aria-label="Пути до базы">
           {(paths.length > 0 || conditional.length > 0) && (
             <div className="path-bar">
               <div className="path-tabs" role="group" aria-label="Выбор пути">
@@ -134,7 +145,7 @@ export function PathsView({ store, canOperate, onRefused, open }: PathsViewProps
                     aria-pressed={path.id === selected?.id}
                     onClick={() => setSelectedId(path.id)}
                   >
-                    Путь {numberOf(path)}
+                    {conditionalMode ? "Условный путь" : "Путь"} {numberOf(path)}
                     <small>{stepsCount(path)}</small>
                     {appeared.has(path.id) && <Tag tone="danger">новый</Tag>}
                   </button>
@@ -148,7 +159,7 @@ export function PathsView({ store, canOperate, onRefused, open }: PathsViewProps
                 >
                   {conditionalMode
                     ? `К подтверждённым (${confirmed.length})`
-                    : `Неподтверждённые (${conditional.length})`}
+                    : `Условные (${conditional.length})`}
                 </button>
               )}
               {paths.length > 0 && (
@@ -190,7 +201,7 @@ export function PathsView({ store, canOperate, onRefused, open }: PathsViewProps
             <div className="path-story">
               <div className="path-story-head">
                 <h2>
-                  {conditionalMode ? "Неподтверждённый путь" : "Путь"} {numberOf(selected)}.{" "}
+                  {conditionalMode ? "Условный путь" : "Путь"} {numberOf(selected)}.{" "}
                   {pathTitle(selected, names)}
                 </h2>
                 {selected.uses_simulation && <Tag tone="warn">имитация</Tag>}
@@ -201,7 +212,7 @@ export function PathsView({ store, canOperate, onRefused, open }: PathsViewProps
                 </button>
               </div>
               {conditionalMode && selected.missing_confirmations.length > 0 && (
-                <p className="missing">Не хватает: {selected.missing_confirmations.join("; ")}</p>
+                <p className="missing">{selected.missing_confirmations.join("; ")}</p>
               )}
               <PathSteps path={selected} names={names} />
             </div>
@@ -276,8 +287,8 @@ function ActionPanel({ report, store, effects, open, onHover, hasPaths }: Action
         {broken.map((op) => (
           <div key={op.operation_id}>
             <h3>{operationName(op.operation_id, lab)}</h3>
-            {op.error && <p>{op.error}</p>}
-            {op.recovery_hint && <p>{op.recovery_hint}</p>}
+            {op.error && <p>{humanize(op.error, lab)}</p>}
+            {op.recovery_hint && <p className="muted">{humanize(op.recovery_hint, lab)}</p>}
           </div>
         ))}
       </Advice>
@@ -343,7 +354,7 @@ function ActionPanel({ report, store, effects, open, onHover, hasPaths }: Action
               <strong>{measureTitle(measure)}</strong>
               {closes.length > 0 && (
                 <span>
-                  Одна закрывает {closes.length === 1 ? "путь" : "пути"} {joinNumbers(closes)}
+                  Закрывает {closes.length === 1 ? "путь" : "пути"} {joinNumbers(closes)}
                 </span>
               )}
               {measure.needs_owner_approval && (

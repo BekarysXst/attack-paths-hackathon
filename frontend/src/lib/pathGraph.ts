@@ -74,12 +74,6 @@ export function buildCarries(path: AttackPath): Carry[] {
     }));
 }
 
-/** Цепочка ли это: каждый шаг начинается там, где закончился предыдущий. */
-export function isChain(path: AttackPath): boolean {
-  const hops = buildHops(path);
-  return hops.every((h, i) => i === 0 || h.from === hops[i - 1].to) && buildCarries(path).length === 0;
-}
-
 export interface StandNode {
   id: string;
   networks: string[];

@@ -1,8 +1,9 @@
 import type { SnapshotListItem } from "../api/types";
 
 /**
- * Пара «до / после» по умолчанию: последний полный снимок и ближайший более ранний,
- * где путей было больше. Так экран сразу показывает результат исправления.
+ * Пара «до / после» по умолчанию: последний полный снимок и начало последнего снижения.
+ * Стенд проверяется после каждой правки, поэтому соседний снимок — лишь середина работы:
+ * идём назад, пока путей было не меньше, и берём снимок с наибольшим числом.
  */
 export function pickPair(
   items: SnapshotListItem[],
@@ -15,12 +16,19 @@ export function pickPair(
     return null;
   }
   const [after, ...older] = usable;
-  const count = after.found_confirmed_count;
-  const differs = (s: SnapshotListItem) =>
-    s.found_confirmed_count !== null && s.found_confirmed_count !== count;
-  const before =
-    older.find((s) => count !== null && (s.found_confirmed_count ?? -1) > count) ??
-    older.find(differs) ??
-    older[0];
-  return { before: before.id, after: after.id };
+  const counted = older.filter((s) => s.found_confirmed_count !== null);
+  let peak: SnapshotListItem | null = null;
+  let level = after.found_confirmed_count;
+  for (const item of level === null ? [] : counted) {
+    const count = item.found_confirmed_count as number;
+    if (count < (level as number)) {
+      break;
+    }
+    if (count > (level as number)) {
+      peak = item;
+      level = count;
+    }
+  }
+  const differs = counted.find((s) => s.found_confirmed_count !== after.found_confirmed_count);
+  return { before: (peak ?? differs ?? older[0]).id, after: after.id };
 }

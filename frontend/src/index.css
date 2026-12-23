@@ -124,6 +124,8 @@ main > .notice { max-width: 1680px; margin: 0 auto 12px; }
 .notice-danger { background: var(--danger-soft); border-color: var(--danger-line); }
 .notice-accent { background: var(--accent-soft); border-color: #bfdbfe; }
 .attention { display: grid; gap: 8px; }
+.answers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 2px; }
+.answers details[open] { flex-basis: 100%; }
 
 .empty { display: grid; justify-items: center; gap: 12px; padding: 48px 20px; text-align: center; }
 .empty p { max-width: 620px; color: var(--text-2); }
@@ -181,9 +183,10 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 600; paddi
 .path-story { display: grid; gap: 8px; }
 .path-story-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .path-story-head h2 { margin-right: auto; font-size: 18px; }
+.tentative { --danger: #92400e; --danger-soft: #fffbeb; }
 .missing { color: var(--warn); font-weight: 600; }
 
-.steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 8px 20px; }
+.steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 8px 20px; }
 .step { display: flex; gap: 10px; line-height: 1.3; }
 .step-how { display: flex; gap: 5px; color: var(--text-2); font-size: 15px; }
 .step-how svg { flex-shrink: 0; margin-top: 2px; }
@@ -194,7 +197,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 600; paddi
 /* Схема стенда */
 .diagram { position: relative; flex: 1; overflow: hidden; }
 .diagram > svg { position: absolute; inset: 0; }
-.diagram > svg text { font: 600 14px var(--sans); fill: var(--text-3); }
+.diagram > svg text { font: 600 14px var(--sans); fill: var(--text-3); paint-order: stroke; stroke: var(--muted-bg); stroke-width: 5px; }
 .zone { fill: var(--muted-bg); stroke: var(--line); }
 .zone-inner { fill: rgb(29 78 216 / 0.05); stroke: #93c5fd; }
 .zone-service { fill: var(--surface); stroke: #94a3b8; stroke-dasharray: 5 4; }
@@ -324,7 +327,9 @@ button.node:hover { border-color: var(--accent); }
 
 /* 1366 точек при масштабе 125 % — это 1093: здесь всё ещё должно помещаться по ширине. */
 @media (max-width: 1180px) {
-  .topbar { flex-wrap: wrap; row-gap: 6px; }
+  .topbar { flex-wrap: wrap; justify-content: space-between; row-gap: 4px; }
+  .fresh { order: 1; flex-basis: 100%; }
+  .fresh div { display: flex; flex-wrap: wrap; gap: 0 10px; }
   .main-grid { grid-template-columns: minmax(0, 1fr) 300px; }
   .round-digits { font-size: 116px; }
   .round-grid { grid-template-columns: minmax(300px, 0.6fr) minmax(0, 1fr); }
@@ -336,11 +341,12 @@ button.node:hover { border-color: var(--accent); }
   .tabs { overflow-x: auto; }
 }
 
-@media (min-width: 1700px) {
-  body { font-size: 18px; }
-  .verdict h1 { font-size: 46px; }
-  .round-digits { font-size: 220px; }
-  .round-digits small { font-size: 84px; }
+/* Большой экран читают издалека: увеличиваем всё сразу, а не оставляем пустые поля. */
+@media (min-width: 1700px) and (min-height: 900px) {
+  .shell { zoom: 1.25; height: 80vh; }
+  .dialog { max-height: calc(80vh - 48px); }
+  .round-digits { font-size: 180px; }
+  .round-digits small { font-size: 68px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

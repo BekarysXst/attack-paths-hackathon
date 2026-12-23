@@ -146,7 +146,7 @@ export function StandDiagram({
   const w = size?.w ?? 0;
   const h = size?.h ?? 0;
   const serviceBand = showService ? 54 : 0;
-  const box: Box = compact ? { w: 112, h: 64 } : { w: w < 800 ? 134 : 146, h: 70 };
+  const box: Box = compact ? { w: 112, h: 64 } : { w: w < 660 ? 114 : w < 800 ? 134 : 146, h: 70 };
   const side = box.w / 2 + (w < 800 ? 14 : 18);
   const top = 42 + box.h / 2;
   const bottom = h - 16 - box.h / 2 - serviceBand;

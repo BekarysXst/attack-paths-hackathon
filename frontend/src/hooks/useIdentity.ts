@@ -83,6 +83,22 @@ export function useIdentity(lab: LabSummaryResponse | null): Identity {
     }
   }, [codeRequired, role, apply]);
 
+  // Код сменили на сервере: /lab отвечает оператору «наблюдатель». Один такой ответ мог
+  // уйти ещё до ввода кода, поэтому верим второму подряд.
+  const demoted = useRef(0);
+  useEffect(() => {
+    if (!lab || role !== "operator" || !codeRequired || lab.current_role === "operator") {
+      demoted.current = 0;
+      return;
+    }
+    demoted.current += 1;
+    if (demoted.current >= 2) {
+      demoted.current = 0;
+      apply("observer", null);
+      setNotice("Код оператора больше не подходит. Включён просмотр, войдите заново.");
+    }
+  }, [lab, role, codeRequired, apply]);
+
   const requestOperator = useCallback(() => {
     setNotice(null);
     if (codeRequired) {

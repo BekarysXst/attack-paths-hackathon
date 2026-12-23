@@ -157,7 +157,8 @@ export function useLab(onRefused: (message: string) => void): LabStore {
     [showReport]
   );
 
-  const refresh = useCallback(async () => {
+  /** false — сервер не ответил, стоит повторить раньше обычного. */
+  const poll = useCallback(async (): Promise<boolean> => {
     try {
       const next = await api.getLab();
       if (!goalChosen.current && next.goals.length > 0) {
@@ -192,17 +193,22 @@ export function useLab(onRefused: (message: string) => void): LabStore {
       }
       failures.current = 0;
       setLink("ok");
+      return true;
     } catch (err) {
       if (err instanceof ApiError && err.isForbidden) {
         refused.current(err.message);
-        return;
+        return true;
       }
       failures.current += 1;
       if (failures.current >= FAILURES_BEFORE_LOST) {
         setLink("lost");
       }
+      return false;
     }
   }, [loadLatest, setRound]);
+  const refresh = useCallback(async () => {
+    await poll();
+  }, [poll]);
 
   const activeMs = lab?.timing.active_poll_interval_ms ?? FALLBACK_ACTIVE_MS;
   const idleMs = lab?.timing.idle_poll_interval_ms ?? FALLBACK_IDLE_MS;
@@ -218,15 +224,15 @@ export function useLab(onRefused: (message: string) => void): LabStore {
     let stopped = false;
     let timer = 0;
     const loop = async () => {
-      await refresh();
+      const answered = await poll();
       if (!stopped) {
-        timer = window.setTimeout(() => void loop(), interval);
+        timer = window.setTimeout(() => void loop(), answered ? interval : activeMs);
       }
     };
     timer = window.setTimeout(() => void loop(), lab === null ? 0 : interval);
     const onVisible = () => {
       if (document.visibilityState === "visible") {
-        void refresh();
+        void poll();
       }
     };
     document.addEventListener("visibilitychange", onVisible);
@@ -237,7 +243,7 @@ export function useLab(onRefused: (message: string) => void): LabStore {
     };
     // lab нужен только для первого запуска; перезапускать цикл на каждый ответ нельзя.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refresh, interval]);
+  }, [poll, interval, activeMs]);
 
   useEffect(() => {
     if (!diff) {

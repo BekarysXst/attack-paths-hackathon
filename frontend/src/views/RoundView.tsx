@@ -59,7 +59,6 @@ export function RoundView({ store, controller, canOperate, onRefused }: RoundVie
             )}
           </section>
           <section className="panel round-main" aria-label="Результат раунда">
-            <RoundPath round={round} report={controller.report} store={store} />
             {active && round.status === "running" && (
               <AttentionList
                 items={store.report?.attention_items ?? []}
@@ -68,6 +67,7 @@ export function RoundView({ store, controller, canOperate, onRefused }: RoundVie
                 onRefused={onRefused}
               />
             )}
+            <RoundPath round={round} report={controller.report} store={store} />
           </section>
         </div>
       )}
@@ -268,19 +268,21 @@ function RoundPath({
             aria-pressed={path.id === selected.id}
             onClick={() => setSelectedId(path.id)}
           >
-            Новый путь {i + 1}
+            Новый путь{paths.length > 1 && ` ${i + 1}`}
             <small>{stepsCount(path)}</small>
           </button>
         ))}
       </div>
-      <StandDiagram
-        lab={lab}
-        names={names}
-        paths={paths}
-        selected={selected}
-        coverage={lab.live?.node_coverage ?? []}
-        minHeight={290}
-      />
+      <div data-round-drawing>
+        <StandDiagram
+          lab={lab}
+          names={names}
+          paths={paths}
+          selected={selected}
+          coverage={lab.live?.node_coverage ?? []}
+          minHeight={290}
+        />
+      </div>
       <h3 className="new-path-name">{pathTitle(selected, names)}</h3>
       <PathSteps path={selected} names={names} />
       {round.detected_at && (

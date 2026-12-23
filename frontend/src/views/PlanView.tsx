@@ -334,8 +334,7 @@ function Proof({ plan, report, store }: { plan: RemediationPlan; report: Report;
       {plan.proof_table.length > 0 && (
         <details>
           <summary>
-            Показать проверенные наборы ({plan.proof_table.length}
-            {plan.proof_table_truncated ? ", список сокращён" : ""})
+            Показать отклонённые наборы{plan.proof_table_truncated ? " (список сокращён)" : ""}
           </summary>
           <table className="table">
             <thead>
@@ -401,7 +400,7 @@ function MeasureCard({
           <p>
             {closes.length > 0 && (
               <strong>
-                Одна закрывает {closes.length === 1 ? "путь" : "пути"} {joinNumbers(closes)}.{" "}
+                Закрывает {closes.length === 1 ? "путь" : "пути"} {joinNumbers(closes)}.{" "}
               </strong>
             )}
             {measure.description}

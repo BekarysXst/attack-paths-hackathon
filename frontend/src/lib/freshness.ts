@@ -67,7 +67,7 @@ export function computeFreshness(input: FreshnessInput): Freshness {
       "nodes_silent",
       "warn",
       `На связи ${live.fresh_nodes_count} из ${live.expected_nodes_count} узлов`,
-      names ? `Молчит: ${names}. Вывод о защите базы пока недоступен.` : "Часть узлов молчит."
+      names ? `Нет отчёта: ${names}. Вывод пока невозможен.` : "Часть узлов молчит."
     );
   }
   if (!report) {

@@ -20,46 +20,21 @@ export function nodeNames(lab: LabSummaryResponse | null): NodeNames {
   return (id) => map.get(id) ?? id;
 }
 
-const ACTION_WORDS: Record<string, { short: string; long: string }> = {
-  ssh_with_trusted_key: { short: "SSH-ключ", long: "вход по SSH-ключу" },
-  ssh_admin_with_trusted_key: {
-    short: "SSH-ключ администратора",
-    long: "вход администратором по SSH-ключу",
-  },
-  ssh_with_password_reuse: { short: "Тот же пароль", long: "вход с тем же паролем" },
-  ssh_with_stored_cred: {
-    short: "Сохранённый доступ",
-    long: "вход по сохранённым учётным данным",
-  },
-  service_access_with_stored_cred: {
-    short: "Сохранённый доступ",
-    long: "подключение по сохранённым учётным данным",
-  },
-  db_admin_with_stored_cred: {
-    short: "Сохранённый доступ администратора",
-    long: "подключение администратором по сохранённым учётным данным",
-  },
-  service_access_open: { short: "Открытая служба", long: "подключение к службе без входа" },
-  exploit_simulated_vuln: {
-    short: "Учебная уязвимость",
-    long: "использование учебной уязвимости (имитация)",
-  },
-  priv_esc_with_password_reuse: {
-    short: "Права администратора",
-    long: "получение прав администратора: пароль совпадает",
-  },
-  priv_esc_simulated_vuln: {
-    short: "Права администратора",
-    long: "получение прав администратора через учебную уязвимость",
-  },
+const ACTION_WORDS: Record<string, string> = {
+  ssh_with_trusted_key: "вход по SSH-ключу",
+  ssh_admin_with_trusted_key: "вход администратором по SSH-ключу",
+  ssh_with_password_reuse: "вход с тем же паролем",
+  ssh_with_stored_cred: "вход по сохранённым учётным данным",
+  service_access_with_stored_cred: "подключение по сохранённым учётным данным",
+  db_admin_with_stored_cred: "подключение администратором по сохранённым учётным данным",
+  service_access_open: "подключение к службе без входа",
+  exploit_simulated_vuln: "использование учебной уязвимости (имитация)",
+  priv_esc_with_password_reuse: "получение прав администратора: пароль совпадает",
+  priv_esc_simulated_vuln: "получение прав администратора через учебную уязвимость",
 };
 
-export function actionShort(action: ActionCostItem): string {
-  return ACTION_WORDS[action.action_id]?.short ?? action.title;
-}
-
 export function actionLong(action: ActionCostItem): string {
-  return ACTION_WORDS[action.action_id]?.long ?? action.title;
+  return ACTION_WORDS[action.action_id] ?? action.title;
 }
 
 export function carriedNoun(kind: ActionCostItem["carried_kind"]): string {

@@ -29,8 +29,12 @@ function pathElement(id: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-round-path-id="${CSS.escape(id)}"]`);
 }
 
-function isOnScreen(id: string): boolean {
-  const box = pathElement(id)?.getBoundingClientRect();
+function drawingElement(): HTMLElement | null {
+  return document.querySelector<HTMLElement>("[data-round-drawing]");
+}
+
+function isOnScreen(element: HTMLElement | null): boolean {
+  const box = element?.getBoundingClientRect();
   if (!box || box.height === 0 || box.width === 0) {
     return false;
   }
@@ -38,20 +42,15 @@ function isOnScreen(id: string): boolean {
   return visible >= Math.min(box.height, window.innerHeight) * 0.6;
 }
 
-function browserPaint(candidates: string[]): PaintEnvironment {
+function browserPaint(): PaintEnvironment {
   return {
     isVisible: () => document.visibilityState === "visible",
     nextFrame,
-    visiblePathIds: (ids) => ids.filter(isOnScreen),
-    bringIntoView: () => {
-      for (const id of candidates) {
-        const element = pathElement(id);
-        if (element) {
-          element.scrollIntoView({ block: "center", behavior: "auto" });
-          return;
-        }
-      }
-    },
+    // Одной кнопки с именем пути мало: схема с ним тоже должна быть в окне.
+    visiblePathIds: (ids) =>
+      isOnScreen(drawingElement()) ? ids.filter((id) => isOnScreen(pathElement(id))) : [],
+    bringIntoView: () =>
+      drawingElement()?.scrollIntoView({ block: "center", behavior: "auto" }),
   };
 }
 
@@ -131,7 +130,7 @@ export function useRoundController(
     let timer = 0;
     const candidates = showKey.split("|");
     void (async () => {
-      const seen = await waitUntilPainted(candidates, browserPaint(candidates), () => cancelled);
+      const seen = await waitUntilPainted(candidates, browserPaint(), () => cancelled);
       if (cancelled) {
         return;
       }
@@ -185,7 +184,11 @@ export function useRoundController(
           return;
         } catch (err) {
           const canRetake =
-            err instanceof ApiError && !err.isForbidden && !err.isUnavailable && tries === 0;
+            err instanceof ApiError &&
+            !err.isForbidden &&
+            !err.isUnavailable &&
+            err.errorCode !== "conflict" && // Раунд уже идёт: новый снимок тут не поможет.
+            tries === 0;
           if (!canRetake) {
             throw err;
           }

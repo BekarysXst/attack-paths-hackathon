@@ -318,7 +318,9 @@ function serveStatic(url, res) {
 async function handleApi(req, res, url) {
   const route = `${req.method} ${url.pathname.replace("/api/v1", "")}`;
   const asOperator = req.headers["x-role"] === "operator";
-  if (asOperator && operatorCode !== null && req.headers["x-operator-code"] !== operatorCode) {
+  const codeWrong = operatorCode !== null && req.headers["x-operator-code"] !== operatorCode;
+  // Как настоящий сервер: /lab с неверным кодом отвечает «наблюдатель», действия отклоняются.
+  if (asOperator && codeWrong && req.method === "POST" && !route.includes("/plans/preview")) {
     return fail(res, 403, "forbidden", "Код оператора не подходит", "X-Operator-Code");
   }
   const mutating = req.method === "POST" && !route.includes("/plans/preview");
@@ -329,7 +331,7 @@ async function handleApi(req, res, url) {
   let match;
 
   if (route === "GET /lab") {
-    return send(res, 200, { ...lab(), current_role: asOperator ? "operator" : "observer" });
+    return send(res, 200, { ...lab(), current_role: asOperator && !codeWrong ? "operator" : "observer" });
   }
   if (route === "POST /checks") {
     const check = { id: `chk-${Date.now()}`, idempotency_key: body.idempotency_key ?? null, goal_id: body.goal_id ?? "db_any", status: "pending", started_at: iso(), completed_at: null, duration_ms: null, snapshot_id: null, phase: "waiting_reports", waiting_for_nodes: ["app", "db"], working_operations: [], errors: [], outcome: null, superseded_by_check_id: null };
