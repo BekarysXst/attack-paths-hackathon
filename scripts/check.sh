@@ -13,7 +13,7 @@ fi
 echo "=== check.sh ($MODE) ==="
 
 # 1. Core documentation & structure gate
-for req in SPEC.md ARCH.md TASKS.md PROGRESS.md; do
+for req in README.md SPEC.md ARCH.md; do
   if [[ ! -f "$req" ]]; then
     echo "FAIL: missing required file $req" >&2
     exit 1

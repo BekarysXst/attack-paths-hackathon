@@ -37,6 +37,8 @@ export async function openPage(url, { width = 1366, height = 768 } = {}) {
         problems.push(message.params.exceptionDetails.exception?.description ?? 'exception');
       } else if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') {
         problems.push(message.params.args.map((a) => a.value ?? a.description).join(' '));
+      } else if (message.method === 'Log.entryAdded' && message.params.entry.level === 'error') {
+        problems.push(`${message.params.entry.text} ${message.params.entry.url ?? ''}`);
       } else if (message.method === 'Network.requestWillBeSent') {
         requests.push(message.params.request.url);
       }
@@ -53,7 +55,7 @@ export async function openPage(url, { width = 1366, height = 768 } = {}) {
   const { targetId } = await raw('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await raw('Target.attachToTarget', { targetId, flatten: true });
   const send = (method, params) => raw(method, params, sessionId);
-  await Promise.all([send('Page.enable'), send('Runtime.enable'), send('Network.enable')]);
+  await Promise.all([send('Page.enable'), send('Runtime.enable'), send('Network.enable'), send('Log.enable')]);
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url });
 

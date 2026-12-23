@@ -122,6 +122,21 @@ try {
   await juryRound('trust-key', 'исходный стенд');
   await juryRound('new-account', 'исходный стенд', { confirm: 'Пароль совпадает с dev' });
 
+  await step('Перенос SSH на порт 2222 виден, но новым путём не назван', async () => {
+    await tab('Раунд жюри');
+    await page.click('Начать', '.round-side button, .intro button');
+    await seen('Ждём изменения на стенде', 40_000);
+    try {
+      jury('ssh-port');
+      await seen('2222');
+      await seen('Изменение есть, нового пути до базы пока нет');
+      await shot('round-ssh-port');
+    } finally {
+      jury('undo', 'ssh-port');
+      await cleanUp();
+    }
+  });
+
   await step('Команды из плана закрывают базу, экран зеленеет сам', async () => {
     await tab('Пути');
     await seen('До базы ведут 3 пути', 40_000);
