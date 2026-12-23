@@ -282,7 +282,7 @@ def evaluate_model(
                     weights=weights,
                 )
             )
-        return sorted(paths, key=lambda p: (p.complexity_score, len(p.actions), p.id))
+        return sorted(paths, key=lambda p: (p.complexity_score, p.id))
 
     confirmed_paths = build(confirmed.masks, certain, PathStatus.CONFIRMED)
     conditional_paths = build(conditional_masks, graph.edges, PathStatus.CONDITIONAL)
