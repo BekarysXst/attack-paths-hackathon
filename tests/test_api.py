@@ -21,6 +21,7 @@ from backend.contracts import (
     CheckStatus,
     InventoryConfig,
     ListeningServiceReport,
+    LocalAccountReport,
     OperationCheckResult,
     OperationStatus,
     OverallVerdict,
@@ -102,6 +103,7 @@ def _agent_report(
         authorized_keys=authorized_keys or [],
         public_key_identities=public_key_identities or [],
         peer_reachability=peer_reachability or [],
+        local_accounts=[LocalAccountReport(user="ops", pwd_login="enabled")],
         mgmt_isolation_ok=mgmt_isolation_ok,
     )
     return model.model_dump(mode="json")
