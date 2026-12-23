@@ -55,6 +55,7 @@ describe("computeFreshness", () => {
 
   it("отчёт другой цели не выдаётся за ответ", () => {
     expect(kind({ goalId: "db_admin" })).toBe("other_goal");
+    expect(kind({ goalId: "db_admin", resolvedLatestId: null })).toBe("loading_new");
   });
 
   it("сравнение с другим снимком к отчёту на экране не относится", () => {

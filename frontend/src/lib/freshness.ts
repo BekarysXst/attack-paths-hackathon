@@ -80,16 +80,15 @@ export function computeFreshness(input: FreshnessInput): Freshness {
       "checking",
       "neutral",
       "Идёт проверка",
-      `На экране прошлый результат от ${formatTime(report.snapshot.completed_at)}.`
+      input.goalId && report.snapshot.goal_id !== input.goalId
+        ? "Собираем результат для выбранной цели."
+        : `На экране прошлый результат от ${formatTime(report.snapshot.completed_at)}.`
     );
   }
   if (input.goalId && report.snapshot.goal_id !== input.goalId) {
-    return view(
-      "other_goal",
-      "warn",
-      "Для этой цели проверки не было",
-      "На экране результат для другой цели. Нажмите «Проверить сейчас»."
-    );
+    return input.resolvedLatestId === latestSnapshotId
+      ? view("other_goal", "warn", "Для этой цели проверки не было", "Нужна новая проверка.")
+      : view("loading_new", "neutral", "Загружаем результат", "Ищем последнюю проверку этой цели.");
   }
   if (!live) {
     return view(
@@ -126,7 +125,7 @@ export function computeFreshness(input: FreshnessInput): Freshness {
           "unknown",
           "neutral",
           `Снимок от ${formatTime(report.snapshot.completed_at)}`,
-          "После него проверялась другая цель. Нажмите «Проверить сейчас»."
+          "Потом проверяли другую цель. Нужна новая проверка."
         );
   }
   if (live.changed_since_snapshot === null) {

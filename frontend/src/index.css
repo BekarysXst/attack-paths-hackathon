@@ -301,6 +301,7 @@ button.node:hover { border-color: var(--accent); }
 .round-grid { display: grid; grid-template-columns: minmax(380px, 0.62fr) minmax(0, 1fr); gap: 12px; }
 .round-side, .round-main, .new-paths { display: flex; flex-direction: column; gap: 12px; }
 .round-main .diagram { flex: none; height: 330px; }
+.new-paths .steps { grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); }
 .round-state { display: flex; align-items: center; gap: 10px; font-size: 24px; }
 .round-digits { font-size: 148px; font-weight: 800; line-height: 0.95; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .round-digits small { font-size: 56px; color: var(--text-3); }
