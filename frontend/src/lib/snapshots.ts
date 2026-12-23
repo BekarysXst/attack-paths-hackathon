@@ -1,9 +1,13 @@
 import type { SnapshotListItem } from "../api/types";
 
+/** Правки, сделанные подряд, разделяет не больше этого времени. */
+const SERIES_GAP_MS = 90_000;
+
 /**
- * Пара «до / после» по умолчанию: последний полный снимок и начало последнего снижения.
- * Стенд проверяется после каждой правки, поэтому соседний снимок — лишь середина работы:
- * идём назад, пока путей было не меньше, и берём снимок с наибольшим числом.
+ * Пара «до / после» по умолчанию: последний полный снимок и состояние перед серией правок.
+ * Стенд проверяется после каждой правки, поэтому соседний снимок — лишь середина работы.
+ * Идём назад, пока путей было не меньше. Число может и не меняться: правка закрывает один путь
+ * и открывает взгляду скрытый обход. Серия кончается снимком, после которого стенд долго не трогали.
  * Снимки без проверки сервисов не берём: по ним нельзя сказать, что правки ничего не сломали.
  */
 export function pickPair(
@@ -18,18 +22,24 @@ export function pickPair(
   }
   const [after, ...older] = usable;
   const counted = older.filter((s) => s.found_confirmed_count !== null);
-  let peak: SnapshotListItem | null = null;
-  let level = after.found_confirmed_count;
-  for (const item of level === null ? [] : counted) {
+  const final = after.found_confirmed_count;
+  let start: SnapshotListItem | null = null;
+  let level = final ?? 0;
+  let newer = after;
+  for (const item of final === null ? [] : counted) {
     const count = item.found_confirmed_count as number;
-    if (count < (level as number)) {
+    if (count < level) {
       break;
     }
-    if (count > (level as number)) {
-      peak = item;
+    if (start !== null || count > level) {
+      start = item;
       level = count;
+      if (Date.parse(newer.completed_at) - Date.parse(item.completed_at) > SERIES_GAP_MS) {
+        break;
+      }
     }
+    newer = item;
   }
-  const differs = counted.find((s) => s.found_confirmed_count !== after.found_confirmed_count);
-  return { before: (peak ?? differs ?? older[0]).id, after: after.id };
+  const differs = counted.find((s) => s.found_confirmed_count !== final);
+  return { before: (start ?? differs ?? older[0]).id, after: after.id };
 }

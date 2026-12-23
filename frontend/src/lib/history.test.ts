@@ -48,6 +48,17 @@ describe("pickPair", () => {
     expect(pickPair(history(9, 0, 3, 1, 0), "db_any")).toEqual({ before: "s2", after: "s4" });
   });
 
+  it("правка открыла скрытый обход: берёт исходную сеть, а не середину серии", () => {
+    expect(pickPair(history(3, 3, 0), "db_any")).toEqual({ before: "s0", after: "s2" });
+  });
+
+  it("не принимает за начало серии то, что было до долгой паузы", () => {
+    const items = history(4, 3, 3, 0);
+    items[0].completed_at = "2026-12-24T09:49:50Z";
+    items[1].completed_at = "2026-12-24T09:50:00Z";
+    expect(pickPair(items, "db_any")).toEqual({ before: "s1", after: "s3" });
+  });
+
   it("пропускает снимок раунда, где сервисы ещё не проверены", () => {
     const items = history(3, 4, 0);
     items[1].operations_checked = false;
