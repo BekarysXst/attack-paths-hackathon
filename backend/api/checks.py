@@ -308,8 +308,9 @@ def maybe_start_auto_check(
     """Start a check when the lab differs by meaning from the latest snapshot.
 
     Nothing is started while another check runs, within the minimum gap after the previous
-    automatic one, or twice for an unchanged state within the retry interval. The last rule keeps the
-    database from growing when a check cannot remove the difference (a node that answers too late).
+    automatic one, or twice for an unchanged state within the retry interval. The last rule keeps
+    the database from growing when a check cannot remove the difference (a node that answers
+    too late).
     `changed_operations` describes operations whose result no longer matches the latest report.
     """
     if not state.settings.auto_check or state.stopping.is_set():
