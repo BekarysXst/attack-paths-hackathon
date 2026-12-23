@@ -1,8 +1,8 @@
 # CLAUDE_HANDOFF.md — Полный контекст проекта для ревью, аудита и шлифовки
 
 > **Репозиторий:** `https://github.com/BekarysXst/attack-paths.git` (ветка `main`, релиз v1.0 уже собран и работает)  
-> **Твоя роль:** Главный архитектурный аудитор, ревьюер и «адвокат жюри» (старший инженер).  
-> **Роль локального агента (Antigravity на хосте с Docker):** Исполнитель на месте — прогоняет Docker-стенд (6 контейнеров + backend + frontend), `./scripts/check.sh full`, Playwright и вливает твои правки в `main`.
+> **Твоя роль:** **Главный архитектор, оркестратор и владелец плана** (ты — основное действующее лицо проекта).  
+> **Роль Antigravity (`agy` на локальном ноуте пользователя):** Твой локальный исполнитель на машине с Docker (6 контейнеров стенда + backend + frontend + Playwright). Ты вызываешь `agy` по SSH для прогона стенда, правок/тестов на месте и локальных проверок.
 
 ---
 
@@ -69,8 +69,28 @@
 
 ---
 
-## 4. Как мы работаем совместно (протокол обмена)
+## 4. Как ты вызываешь Antigravity (`agy`) на ноуте пользователя
 
-- **Ветка для твоих правок / отчёта:** создай ветку `claude/audit-v1` от `main`, положи структурированный отчёт аудита в `CLAUDE_REVIEW.md` (с приоритетами `P0 — блокер приёмки`, `P1 — важный крайний случай`, `P2 — полировка UI/UX`) и/или внеси точечные правки кода с тестами, запушь ветку в `origin`.
-- **Локальный агент (Antigravity)** сразу подтянет `origin/claude/audit-v1`, проверит всё на живом Docker-стенде (`./scripts/check.sh full` + `scripts/e2e_rehearsal.py` + Playwright), вмержит в `main` и отпишется по каждому пункту.
-- **Важно:** не добавляй фичи вне `SPEC.md` v1 и не ломай замороженный контракт `/api/v1` без явной причины из `SPEC.md`.
+На ноуте пользователя (`user: xaosit`, репо: `/home/xaosit/Downloads/attack-paths`) установлен Antigravity CLI (`/home/xaosit/.local/bin/agy`) и запущен живой Docker-стенд.
+
+После того как пользователь настроит SSH-алиас `laptop` (с сервера Клода → на ноут `xaosit`, например через Tailscale), ты можешь:
+
+```bash
+# 1. Синхронизировать код и прогнать проверки прямо на ноуте:
+ssh laptop "cd /home/xaosit/Downloads/attack-paths && git pull && ./scripts/check.sh full"
+
+# 2. Вызвать Antigravity в headless-режиме (новая задача с правом править файлы):
+ssh laptop "cd /home/xaosit/Downloads/attack-paths && ~/.local/bin/agy -p 'Твоя инструкция' --mode auto"
+
+# 3. Продолжить прошлую сессию оркестратора (со всем локальным контекстом):
+ssh laptop "cd /home/xaosit/Downloads/attack-paths && ~/.local/bin/agy -r 9a768be2-f695-4fb6-8563-d3dd5e4ad65c -p 'Твой вопрос или задача' --mode auto"
+
+# 4. Прогнать живой Docker-стенд и 3 репетиции раунда жюри:
+ssh laptop "cd /home/xaosit/Downloads/attack-paths && ./scripts/reset_lab.sh && .venv/bin/python scripts/e2e_rehearsal.py"
+```
+
+### Протокол работы (ты — главный)
+- Ты принимаешь все архитектурные решения, ревьюишь код против `SPEC.md` и раздаёшь задачи.
+- Все изменения синхронизируются через `git` (`origin/main` или feature-ветки) — так оба хоста всегда видят один и тот же код без рассинхрона.
+- Не добавляй фичи вне `SPEC.md` v1 (`7-й узел`, `SSH-приманки`, `радар`, `BloodHound`, `AUTO_REMEDIATE=true`).
+- Перед любым коммитом в `main` обязателен зелёный `./scripts/check.sh full` на ноуте.
