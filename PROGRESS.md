@@ -27,4 +27,11 @@
 - Нет блокеров.
 
 ## Следующий шаг
-- **T0.4:** создать `config/inventory.yaml`, `config/weights.yaml`, `config/catalog.yaml` и закрепить Pydantic-контракты `/api/v1` в `backend/contracts/`.
+- **Волна 0 (`E0-1`, `E0-2`):** создать `config/inventory.yaml`, `config/weights.yaml`, `config/catalog.yaml` и закрепить Pydantic-контракты `/api/v1` в `backend/contracts/`, затем сразу запустить Волну 1.
+
+## Среда, GitHub и контекст для нового оркестратора
+- **Локальная ОС и версии:** Linux, Docker `29.10.0`, Docker Compose `5.8.0`, Python `3.14.10` (в контейнерах бэкенда использовать `python:3.12-slim`), Node `20.20.2` (в контейнере сборки фронта использовать `node:22-alpine`).
+- **GitHub:** `https://github.com/BekarysXst/attack-paths.git` (приватный, `main`, `gh` CLI авторизован под `BekarysXst`).
+- **Локальная Qwen4-35B:** выдавать изолированные карточки (`E5-1`, `E3-2`, `E4-2`) строго в отдельном `git worktree` (например, `git worktree add ../wt-e5-1 -b feat/e5-1-duration main`), контракты — только для чтения, максимум 1 возврат.
+- **Усиление агента узлов (из ресерча, без нарушения SPEC):** в обезличенном отчёте узла (`E1-1`) собирать реальный порт SSH и `PasswordAuthentication` через `sshd -T`, а также опции `from=` в `authorized_keys` (никаких секретов и `/etc/shadow`).
+- **Правило общения с пользователем:** всегда коротко, с `TL;DR` сверху, на простом человеческом языке без лишнего жаргона.
