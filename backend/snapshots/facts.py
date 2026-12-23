@@ -45,6 +45,12 @@ def ensure_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
+def _key_label(key_id: str, comment: str | None) -> str:
+    """Readable key name; the full fingerprint stays in the fact attributes."""
+    short = f"{key_id[:15]}…" if len(key_id) > 16 else key_id
+    return f"«{comment}» ({short})" if comment else short
+
+
 def _short_hash(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
 
@@ -174,7 +180,8 @@ def agent_report_to_facts(
                 fact_type=FactType.SSH_KEY_TRUST,
                 node_id=report.node_id,
                 subject=(
-                    f"Доверие к SSH-ключу {key.key_id} для {key.target_user}@{report.node_id}"
+                    f"SSH-ключ {_key_label(key.key_id, key.key_comment)} "
+                    f"открывает вход {key.target_user}@{report.node_id}"
                 ),
                 attributes=key_attrs,
                 source=FactSource.AUTO,
@@ -204,8 +211,8 @@ def agent_report_to_facts(
                 fact_type=FactType.SSH_KEY_IDENTITY,
                 node_id=report.node_id,
                 subject=(
-                    f"Публичный SSH-ключ {ident.key_id} на узле {report.node_id} "
-                    f"(пользователь {ident.user})"
+                    f"SSH-ключ {_key_label(ident.key_id, ident.key_comment)} "
+                    f"лежит на {report.node_id} у {ident.user}"
                 ),
                 attributes=ident_attrs,
                 source=FactSource.AUTO,
