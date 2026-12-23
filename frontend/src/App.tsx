@@ -1,221 +1,153 @@
-import { useState } from "react";
-import {
-  AlertTriangle,
-  ClipboardList,
-  GitCompare,
-  Network,
-  Route,
-  Timer,
-  X,
-} from "lucide-react";
+import { Component, ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { OperatorCodeDialog } from "./components/OperatorCodeDialog";
+import { RoundStrip } from "./components/RoundTimer";
 import { TopBar } from "./components/TopBar";
-import { useLabPolling } from "./hooks/useLabPolling";
+import { Notice } from "./components/ui";
+import { useIdentity } from "./hooks/useIdentity";
+import { useLab } from "./hooks/useLab";
+import { useRoundController } from "./hooks/useRoundController";
+import { isRoundActive } from "./lib/round";
 import { CompareView } from "./views/CompareView";
 import { FactsView } from "./views/FactsView";
-import { LabMapView } from "./views/LabMapView";
+import { MapView } from "./views/MapView";
 import { PathsView } from "./views/PathsView";
+import { PlanView } from "./views/PlanView";
 import { RoundView } from "./views/RoundView";
 
-export type AppViewId = "paths" | "map" | "compare" | "facts" | "round";
+const VIEWS = [
+  { id: "paths", label: "Пути" },
+  { id: "plan", label: "План" },
+  { id: "compare", label: "До и после" },
+  { id: "round", label: "Раунд жюри" },
+  { id: "facts", label: "Факты" },
+  { id: "map", label: "Карта стенда" },
+] as const;
 
-interface NavItem {
-  id: AppViewId;
-  label: string;
+export type ViewId = (typeof VIEWS)[number]["id"];
+
+function viewFromHash(): ViewId {
+  const id = window.location.hash.replace(/^#/, "");
+  return VIEWS.find((v) => v.id === id)?.id ?? "paths";
 }
 
-const NAV_ITEMS: NavItem[] = [
-  { id: "paths", label: "Пути" },
-  { id: "map", label: "Карта стенда" },
-  { id: "compare", label: "До / После" },
-  { id: "facts", label: "Факты" },
-  { id: "round", label: "Раунд жюри" },
-];
-
-function renderNavIcon(id: AppViewId) {
-  switch (id) {
-    case "paths":
-      return <Route size={15} aria-hidden="true" />;
-    case "map":
-      return <Network size={15} aria-hidden="true" />;
-    case "compare":
-      return <GitCompare size={15} aria-hidden="true" />;
-    case "facts":
-      return <ClipboardList size={15} aria-hidden="true" />;
-    case "round":
-      return <Timer size={15} aria-hidden="true" />;
-  }
+/** Вкладка живёт в адресе: её можно обновить или открыть сразу на втором экране. */
+function useView(): [ViewId, (view: ViewId) => void] {
+  const [view, setView] = useState<ViewId>(viewFromHash);
+  useEffect(() => {
+    const onHash = () => setView(viewFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const open = useCallback((next: ViewId) => {
+    window.location.hash = next;
+    setView(next);
+  }, []);
+  return [view, open];
 }
 
 export function App() {
-  const [activeView, setActiveView] = useState<AppViewId>("paths");
-  const {
-    lab,
-    report,
-    snapshots,
-    activeRound,
-    selectedGoalId,
-    role,
-    setRole,
-    selectGoal,
-    triggerCheck,
-    refreshNow,
-    isCheckRunning,
-    isRefreshingPreviousVisible,
-    refreshNotice,
-    isStaleByClock,
-    snapshotAgeSec,
-    nowMs,
-    error,
-    clearError,
-  } = useLabPolling("operator");
+  const [view, open] = useView();
+  const refusedRef = useRef<(message: string) => void>(() => undefined);
+  const onRefused = useCallback((message: string) => refusedRef.current(message), []);
+  const store = useLab(onRefused);
+  const identity = useIdentity(store.lab);
+  refusedRef.current = identity.onRefused;
 
+  const openRound = useCallback(() => open("round"), [open]);
+  const controller = useRoundController(
+    store,
+    identity.canOperate,
+    view === "round",
+    openRound,
+    onRefused
+  );
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // Скобки нужны: в новых браузерах scrollTo возвращает промис, а не undefined.
+    main.current?.scrollTo(0, 0);
+  }, [view]);
+
+  const { roundReading } = store;
   return (
-    <div className="app-shell">
-      <TopBar
-        lab={lab}
-        report={report}
-        selectedGoalId={selectedGoalId}
-        onSelectGoal={selectGoal}
-        role={role}
-        onChangeRole={setRole}
-        onRecheck={() => {
-          void triggerCheck();
-        }}
-        isCheckRunning={isCheckRunning}
-        isRefreshingPreviousVisible={isRefreshingPreviousVisible}
-        refreshNotice={refreshNotice}
-        isStaleByClock={isStaleByClock}
-        snapshotAgeSec={snapshotAgeSec}
-        activeRound={activeRound}
-        nowMs={nowMs}
-        onOpenRoundTab={() => setActiveView("round")}
-      />
-
-      <nav className="nav-tabs" aria-label="Основные представления">
-        <div className="nav-tabs-list" role="tablist">
-          {NAV_ITEMS.map((item) => {
-            const isActive = activeView === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                className={`nav-tab ${isActive ? "nav-tab-active" : ""}`}
-                onClick={() => setActiveView(item.id)}
-              >
-                {renderNavIcon(item.id)}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="nav-meta">
-          {lab ? (
-            <span>
-              Правила <strong className="mono">v{lab.rules_version}</strong> ·
-              Автоисправление: <strong>отключено</strong>
-            </span>
-          ) : (
-            <span>Ожидание подключения к API /api/v1…</span>
-          )}
-        </div>
+    <div className="shell">
+      <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); main.current?.focus(); }}>
+        К содержимому
+      </a>
+      <TopBar store={store} identity={identity} />
+      <nav className="tabs" aria-label="Разделы">
+        {VIEWS.map((v) => (
+          <a
+            key={v.id}
+            href={`#${v.id}`}
+            aria-current={view === v.id ? "page" : undefined}
+          >
+            {v.label}
+          </a>
+        ))}
       </nav>
-
-      <main className="main-content">
-        {error && (
-          <div className="error-banner" role="alert">
-            <div className="error-banner-msg">
-              <AlertTriangle size={16} aria-hidden="true" />
-              <span>{error}</span>
-            </div>
-            <div className="topbar-controls">
-              <button
-                type="button"
-                className="secondary-btn"
-                onClick={() => {
-                  void refreshNow();
-                }}
-              >
-                Повторить
-              </button>
-              <button
-                type="button"
-                className="secondary-btn"
-                onClick={clearError}
-                aria-label="Скрыть сообщение об ошибке"
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
+      {roundReading && isRoundActive(roundReading.round) && view !== "round" && (
+        <RoundStrip reading={roundReading} store={store} onOpen={openRound} />
+      )}
+      <main id="main" ref={main} tabIndex={-1}>
+        {identity.notice && (
+          <Notice tone="warn" title={identity.notice} onClose={identity.clearNotice} live="alert" />
         )}
-
-        {activeView === "paths" && (
-          <PathsView
-            report={report}
-            role={role}
-            isRefreshing={isRefreshingPreviousVisible}
-            isStaleByClock={isStaleByClock}
-            onRecheck={() => {
-              void triggerCheck();
-            }}
+        {store.problem && (
+          <Notice
+            tone="danger"
+            title={store.problem}
+            onClose={() => store.reportProblem(null)}
+            live="alert"
           />
         )}
-
-        {activeView === "map" && (
-          <LabMapView
-            lab={lab}
-            report={report}
-            isRefreshing={isRefreshingPreviousVisible}
-            isStaleByClock={isStaleByClock}
-            onSelectNode={() => {
-              // Keep focus on map; user can inspect facts tab if needed
-            }}
-          />
-        )}
-
-        {activeView === "compare" && (
-          <CompareView
-            snapshots={snapshots}
-            role={role}
-            onRefreshSnapshots={() => {
-              void refreshNow();
-            }}
-          />
-        )}
-
-        {activeView === "facts" && (
-          <FactsView
-            lab={lab}
-            role={role}
-            onFactsChanged={() => {
-              void refreshNow();
-            }}
-          />
-        )}
-
-        {activeView === "round" && (
-          <RoundView
-            lab={lab}
-            report={report}
-            snapshots={snapshots}
-            activeRound={activeRound}
-            selectedGoalId={selectedGoalId}
-            role={role}
-            nowMs={nowMs}
-            onTriggerCheck={() => {
-              void triggerCheck();
-            }}
-            onRoundUpdated={() => {
-              void refreshNow();
-            }}
-          />
-        )}
+        <ViewBoundary key={view}>
+          {view === "paths" && (
+            <PathsView store={store} canOperate={identity.canOperate} onRefused={onRefused} open={open} />
+          )}
+          {view === "plan" && <PlanView store={store} />}
+          {view === "compare" && <CompareView store={store} canOperate={identity.canOperate} />}
+          {view === "round" && (
+            <RoundView
+              store={store}
+              controller={controller}
+              canOperate={identity.canOperate}
+              onRefused={onRefused}
+            />
+          )}
+          {view === "facts" && (
+            <FactsView store={store} canOperate={identity.canOperate} onRefused={onRefused} />
+          )}
+          {view === "map" && <MapView store={store} />}
+        </ViewBoundary>
       </main>
+      {identity.askingCode && <OperatorCodeDialog identity={identity} />}
     </div>
   );
 }
 
-export default App;
+/** Ошибка одной вкладки не должна оставить на проекторе пустой экран. */
+class ViewBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? (
+      <Notice
+        tone="danger"
+        title="Раздел не удалось показать"
+        actions={
+          <button type="button" className="btn" onClick={() => this.setState({ failed: false })}>
+            Показать ещё раз
+          </button>
+        }
+      >
+        Остальные разделы работают.
+      </Notice>
+    ) : (
+      this.props.children
+    );
+  }
+}

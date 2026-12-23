@@ -4,7 +4,7 @@
 
 export const API_VERSION = "v1" as const;
 export const API_PREFIX = "/api/v1" as const;
-export const CONTRACT_SCHEMA_VERSION = "1.0.0" as const;
+export const CONTRACT_SCHEMA_VERSION = "1.1.0" as const;
 
 export type OperatingMode = "lab" | "demo";
 export type NetworkLayer = "application" | "management";
@@ -18,6 +18,7 @@ export type FactType =
   | "network_reachability"
   | "ssh_key_trust"
   | "ssh_key_identity"
+  | "local_account"
   | "password_reuse"
   | "stored_credential"
   | "simulated_vuln"
@@ -38,6 +39,7 @@ export const AUTO_ONLY_FACT_TYPES: readonly AutoOnlyFactType[] = [
   "network_reachability",
   "ssh_key_trust",
   "ssh_key_identity",
+  "local_account",
   "mgmt_isolation",
 ] as const;
 
@@ -53,19 +55,22 @@ export type OverallVerdict =
   | "no_paths_verified"
   | "plan_rejected_ops_failed"
   | "incomplete_check"
-  | "mgmt_isolation_violated";
+  | "mgmt_isolation_violated"
+  | "baseline_ops_failed";
 
 export type PlanOptimalityStatus =
   | "minimal_proven"
   | "feasible_unproven"
   | "infeasible_conflict"
-  | "search_incomplete";
+  | "search_incomplete"
+  | "data_incomplete";
 
 export type RoundStatus =
   | "running"
   | "awaiting_render"
   | "completed_within_limit"
   | "completed_over_limit"
+  | "cancelled"
   | "failed";
 
 export interface ApiErrorDetail {
@@ -85,14 +90,6 @@ export interface StartStateSpec {
   node_id: string;
   privilege: "user" | "admin";
   label: string;
-}
-
-export interface LabMetaSpec {
-  id: string;
-  name: string;
-  mode: OperatingMode;
-  auto_remediate: false;
-  start: StartStateSpec;
 }
 
 export interface TimingConfig {
@@ -122,6 +119,7 @@ export interface NodeSpec {
   addresses: Record<string, string>;
   is_start: boolean;
   is_critical_target: boolean;
+  expected_accounts?: string[];
 }
 
 export interface GoalSpec {
@@ -141,34 +139,16 @@ export interface WorkingOperationSpec {
   description: string;
   endpoint: string;
   depends_on_nodes: string[];
+  required_flows?: { from_node: string; to_node: string; port: number }[];
   timeout_sec: number;
   recovery_hint: string;
-}
-
-export interface BaselineDeclarativeFactSpec {
-  id: string;
-  fact_type: FactType;
-  node_id: string;
-  target_node_id: string | null;
-  subject: string;
-  source: FactSource;
-  is_simulation: boolean;
-  scenario_name: string | null;
-  author: string;
-  rationale: string;
-  attributes: Record<string, unknown>;
-}
-
-export interface ActionWeightSpec {
-  weight: 1 | 2 | 3;
-  title: string;
-  rationale: string;
 }
 
 export type MeasureEffectKind =
   | "block_service_in_network"
   | "revoke_ssh_key_trust"
   | "disable_ssh_password_auth"
+  | "lock_account"
   | "remove_simulated_vuln"
   | "revoke_stored_credential"
   | "revoke_password_reuse"
@@ -181,6 +161,7 @@ export interface MeasureEffectSpec {
   target_node_id: string | null;
   source_node_id: string | null;
   target_user: string | null;
+  key_id?: string | null;
   service: string | null;
   port: number | null;
   network: string | null;
@@ -206,6 +187,9 @@ export interface RemediationMeasureSpec {
   command_template: string;
   verification_step: string;
   rollback_command: string;
+  origin?: "catalog" | "derived";
+  needs_owner_approval?: boolean;
+  addresses_fact_ids?: string[];
 }
 
 // --- Domain models ---
@@ -272,6 +256,8 @@ export interface Snapshot {
   fact_conflicts: FactConflict[];
 }
 
+export type CarriedKind = "ssh_key" | "password" | "stored_credential";
+
 export interface ActionCostItem {
   action_id: string;
   title: string;
@@ -280,6 +266,11 @@ export interface ActionCostItem {
   step_key: string;
   from_node: string;
   to_node: string;
+  network?: string | null;
+  port?: number | null;
+  carried_kind?: CarriedKind | null;
+  carried_id?: string | null;
+  carried_from_node?: string | null;
 }
 
 export interface ConditionItem {
@@ -310,22 +301,6 @@ export interface AttackPath {
   actions: ActionCostItem[];
   complexity_score: number;
   explanation: string;
-}
-
-export interface ModelEvaluationResult {
-  goal_id: string;
-  target_node: string;
-  access_level: AccessLevel;
-  rules_version: string;
-  weights_version: string;
-  complete_search: boolean;
-  truncated: boolean;
-  count_lower_bound_only: boolean;
-  confirmed_paths: AttackPath[];
-  conditional_paths: AttackPath[];
-  found_confirmed_count: number;
-  found_conditional_count: number;
-  evaluation_notes: string[];
 }
 
 export interface OperationCheckResult {
@@ -376,6 +351,8 @@ export interface RemediationPlan {
   optimality_label: string;
   proof_table: RejectedSubsetCheck[];
   conflict_explanation: string | null;
+  checked_subsets_count?: number;
+  proof_table_truncated?: boolean;
   stale: boolean;
   stale_reason: string | null;
   auto_remediate: false;
@@ -428,19 +405,40 @@ export interface ReportSummary {
   last_complete_at: string | null;
 }
 
+export interface SuggestedFact {
+  fact_type: FactType;
+  node_id: string;
+  target_node_id: string | null;
+  subject: string;
+  rationale: string;
+  attributes: Record<string, unknown>;
+  button_label: string;
+}
+
+export interface AttentionItem {
+  id: string;
+  kind: "new_account" | "unknown_key_owner" | "unknown_sshd_config";
+  node_id: string;
+  title: string;
+  details: string;
+  fact_ids: string[];
+  suggested_facts: SuggestedFact[];
+}
+
 export interface Report {
   snapshot_id: string;
   snapshot: Snapshot;
   summary: ReportSummary;
   confirmed_paths: AttackPath[];
   conditional_paths: AttackPath[];
-  recommended_plan: RemediationPlan | NoneablePlan;
+  recommended_plan: RemediationPlan | null;
   catalog_measures: RemediationMeasureSpec[];
   working_operations: OperationCheckResult[];
+  attention_items?: AttentionItem[];
   graph: ReportGraph;
 }
 
-type NoneablePlan = RemediationPlan | null;
+export type CheckPhase = "waiting_reports" | "operations" | "model" | "done";
 
 export interface CheckRun {
   id: string;
@@ -451,6 +449,8 @@ export interface CheckRun {
   completed_at: string | null;
   duration_ms: number | null;
   snapshot_id: string | null;
+  phase?: CheckPhase | null;
+  waiting_for_nodes?: string[];
   working_operations: OperationCheckResult[];
   errors: string[];
   outcome: OverallVerdict | null;
@@ -485,6 +485,15 @@ export interface RoundEvent {
   snapshot_id: string | null;
 }
 
+export interface RoundChange {
+  kind: "added" | "removed" | "changed";
+  node_id: string;
+  fact_type: FactType;
+  fact_id: string;
+  subject: string;
+  source: FactSource;
+}
+
 export interface JuryRound {
   id: string;
   baseline_snapshot_id: string;
@@ -498,7 +507,11 @@ export interface JuryRound {
   limit_ms: number;
   within_limit: boolean | null;
   new_path_ids: string[];
+  new_conditional_path_ids?: string[];
   changed_fact_ids: string[];
+  changes?: RoundChange[];
+  elapsed_ms?: number | null;
+  stop_reason?: string | null;
   data_sources: FactSource[];
   manual_actions: string[];
   events: RoundEvent[];
@@ -506,6 +519,16 @@ export interface JuryRound {
 }
 
 // --- API Request / Response payloads ---
+
+export interface LiveState {
+  server_time: string;
+  fresh_nodes_count: number;
+  expected_nodes_count: number;
+  node_coverage: NodeCoverage[];
+  compared_snapshot_id: string | null;
+  changed_since_snapshot: boolean | null;
+  changes_count: number;
+}
 
 export interface LabSummaryResponse {
   schema_version: string;
@@ -524,12 +547,12 @@ export interface LabSummaryResponse {
   goals: GoalSpec[];
   working_operations: WorkingOperationSpec[];
   current_role: Role;
-  latest_snapshot_id: string | NoneableString;
-  latest_complete_snapshot_id: string | NoneableString;
-  active_round_id: string | NoneableString;
+  latest_snapshot_id: string | null;
+  latest_complete_snapshot_id: string | null;
+  active_round_id: string | null;
+  operator_code_required?: boolean;
+  live?: LiveState | null;
 }
-
-type NoneableString = string | null;
 
 export interface CheckCreateRequest {
   goal_id?: string;
@@ -557,6 +580,7 @@ export interface PlanPreviewResponse {
   selected_measure_ids: string[];
   forecast: PlanForecast;
   rejected_measures: RejectedMeasureInfo[];
+  residual_paths?: AttackPath[];
   applied_to_lab: false;
 }
 
@@ -603,13 +627,26 @@ export interface RoundShownRequest {
   new_path_ids: string[];
 }
 
-export interface AgentReportAckResponse {
-  accepted: boolean;
-  node_id: string;
-  received_at: string;
-  facts_recorded: number;
+export interface RoundStopRequest {
+  reason: string;
+}
+
+export interface SnapshotListItem {
+  id: string;
+  started_at: string;
+  completed_at: string;
+  mode: OperatingMode;
+  goal_id: string;
+  target_node: string;
+  completeness: SnapshotCompleteness;
+  observed_nodes_count: number;
+  expected_nodes_count: number;
+  mgmt_isolation_ok: boolean;
+  manual_facts_version: number;
+  facts_count: number;
+  found_confirmed_count: number | null;
 }
 
 export interface SnapshotListResponse {
-  items: Snapshot[];
+  items: SnapshotListItem[];
 }

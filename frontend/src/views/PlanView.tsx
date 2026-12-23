@@ -1,0 +1,449 @@
+import { Ban, Undo2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import type { AttackPath, RemediationMeasureSpec, RemediationPlan, Report } from "../api/types";
+import { PathSteps } from "../components/PathSteps";
+import { StandDiagram } from "../components/StandDiagram";
+import { Command, Empty, Notice, Tag, ToneIcon } from "../components/ui";
+import type { LabStore } from "../hooks/useLab";
+import { usePreview, useSoloEffects } from "../hooks/usePreview";
+import { countOf, joinNumbers, plural } from "../lib/format";
+import {
+  humanize,
+  manualInstruction,
+  measuresById,
+  measureTitle,
+  operationName,
+  pathTitleInline,
+  rejectedMeasures,
+} from "../lib/words";
+
+export function PlanView({ store }: { store: LabStore }) {
+  const { lab, report } = store;
+  const recommended = report?.recommended_plan?.selected_measure_ids ?? [];
+  const recommendedKey = recommended.join("|");
+  const [chosen, setChosen] = useState<string[] | null>(null);
+  useEffect(() => setChosen(null), [report?.snapshot_id, recommendedKey]);
+
+  const effects = useSoloEffects(report?.snapshot_id ?? null, recommended);
+  const preview = usePreview(chosen ? (report?.snapshot_id ?? null) : null, chosen ?? []);
+
+  if (!lab || !report) {
+    return <Empty title="План появится после первой проверки" />;
+  }
+  const plan = report.recommended_plan;
+  const numbers = new Map(report.confirmed_paths.map((p, i) => [p.id, p.display_index ?? i + 1]));
+  const rejected = rejectedMeasures(report, lab);
+  const rejectedIds = new Set(rejected.map((r) => r.measure.id));
+  const options = [...measuresById(report).values()].filter((m) => !rejectedIds.has(m.id));
+  const current = chosen ?? recommended;
+  const toggle = (id: string) =>
+    setChosen(current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
+
+  return (
+    <div className="screen">
+      <header className="screen-head">
+        <h1>План исправлений</h1>
+        <p>
+          Команды выполняет человек. После них стенд проверится заново, и станет видно, что получилось
+          на самом деле.
+        </p>
+      </header>
+
+      {plan?.stale && (
+        <Notice tone="warn" title="План устарел">
+          {plan.stale_reason ?? "Исходные данные изменились, дождитесь новой проверки."}
+        </Notice>
+      )}
+
+      <div className="plan-grid">
+        <section aria-label="Рекомендованные правки">
+          {plan && plan.measures.length > 0 ? (
+            <ol className="measures">
+              {plan.measures.map((measure, i) => (
+                <MeasureCard
+                  key={measure.id}
+                  measure={measure}
+                  order={i + 1}
+                  closes={(effects.get(measure.id) ?? [])
+                    .map((id) => numbers.get(id))
+                    .filter((n): n is number => n !== undefined)
+                    .sort((a, b) => a - b)}
+                  store={store}
+                />
+              ))}
+            </ol>
+          ) : (
+            <div className="panel">
+              <Empty
+                title={
+                  report.confirmed_paths.length === 0
+                    ? "Подтверждённых путей нет, исправлять нечего"
+                    : "Плана, который не ломает сервисы, не найдено"
+                }
+              >
+                {plan?.conflict_explanation && <p>{humanize(plan.conflict_explanation, lab)}</p>}
+              </Empty>
+            </div>
+          )}
+        </section>
+
+        <div className="stack">
+          {plan && report.confirmed_paths.length > 0 && <Proof plan={plan} report={report} store={store} />}
+
+          {rejected.length > 0 && (
+            <section className="panel">
+              <h2>Рассмотрели и отклонили</h2>
+              <ul className="rejected">
+                {rejected.map(({ measure, why }) => (
+                  <li key={measure.id}>
+                    <Ban size={18} className="tone-icon-danger" aria-hidden="true" />
+                    <div>
+                      <strong>{measureTitle(measure)}</strong>
+                      <span>Нельзя: {why}.</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+      </div>
+
+      {report.confirmed_paths.length > 0 && (
+        <section id="whatif" className="panel" aria-label="Свой набор правок">
+          <div className="section-head">
+            <div>
+              <h2>А если выбрать другие правки?</h2>
+              <p className="muted">
+                Отметьте свой набор: сервер пересчитает пути на копии модели. На стенде ничего не
+                изменится.
+              </p>
+            </div>
+            {chosen && (
+              <button type="button" className="btn" onClick={() => setChosen(null)}>
+                <Undo2 size={17} aria-hidden="true" />
+                Вернуть рекомендованный
+              </button>
+            )}
+          </div>
+          <div className="whatif">
+            <fieldset>
+              <legend className="visually-hidden">Набор правок</legend>
+              {options.map((measure) => (
+                <label key={measure.id} className="check">
+                  <input
+                    type="checkbox"
+                    checked={current.includes(measure.id)}
+                    onChange={() => toggle(measure.id)}
+                  />
+                  <span>
+                    {measureTitle(measure)}
+                    {recommended.includes(measure.id) && <Tag tone="accent">в плане</Tag>}
+                    {measure.needs_owner_approval && <Tag tone="warn">не согласована</Tag>}
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+            <div className="whatif-result" aria-live="polite">
+              {!chosen && (
+                <p className="muted">
+                  Сейчас отмечен рекомендованный план. Измените набор, чтобы увидеть, что останется.
+                </p>
+              )}
+              {chosen && chosen.length === 0 && <p>Без правок останутся все найденные пути.</p>}
+              {preview.error && (
+                <Notice tone="danger" title="Сервер не посчитал этот набор">
+                  {preview.error}
+                </Notice>
+              )}
+              {chosen && chosen.length > 0 && preview.data && (
+                <WhatIf
+                  data={preview.data}
+                  loading={preview.loading}
+                  store={store}
+                  numbers={numbers}
+                />
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+interface WhatIfProps {
+  data: NonNullable<ReturnType<typeof usePreview>["data"]>;
+  loading: boolean;
+  store: LabStore;
+  numbers: Map<string, number>;
+}
+
+function WhatIf({ data, loading, store, numbers }: WhatIfProps) {
+  const { lab, names, report } = store;
+  const { forecast } = data;
+  const residual = data.residual_paths ?? [];
+  const surfaced = new Set(forecast.newly_introduced_path_ids);
+  // Раньше скрытые обходы важнее уже известных путей: их человек ещё не видел.
+  const ordered = useMemo(
+    () => [...residual].sort((a, b) => Number(surfaced.has(b.id)) - Number(surfaced.has(a.id))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data]
+  );
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selected: AttackPath | null = ordered.find((p) => p.id === selectedId) ?? ordered[0] ?? null;
+  const left = forecast.predicted_confirmed_count;
+  const hidden = forecast.newly_introduced_path_ids.length;
+  const refusals = [
+    ...forecast.breaks_operations.map((id) => `перестанет работать: ${operationName(id, lab)}`),
+    ...(forecast.breaks_observability ? ["узел перестанет присылать данные"] : []),
+    ...data.rejected_measures.map((r) => humanize(r.reason, lab)),
+  ];
+  const title =
+    left === 0
+      ? "По расчёту путей не останется"
+      : hidden > 0 && selected
+        ? `Останется обход: ${pathTitleInline(selected, names)}`
+        : `Останется ${countOf(left, "путь", "пути", "путей")}`;
+
+  return (
+    <div className={loading ? "is-loading" : ""}>
+      <Notice tone={left === 0 && refusals.length === 0 ? "ok" : "danger"} title={title}>
+        {`Было ${forecast.baseline_confirmed_count}, станет ${left}. `}
+        {hidden > 0 &&
+          `Из них ${countOf(hidden, "обход", "обхода", "обходов")} раньше не было видно за более коротким путём: правки ${plural(hidden, "его", "их", "их")} не создали, а сделали заметными.`}
+        {refusals.length > 0 && ` Так делать нельзя: ${refusals.join("; ")}.`}
+      </Notice>
+      {selected && lab && (
+        <div className="whatif-path">
+          {ordered.length > 1 && (
+            <div className="path-tabs" role="group" aria-label="Оставшиеся пути">
+              {ordered.map((path, i) => (
+                <button
+                  key={path.id}
+                  type="button"
+                  className="path-tab"
+                  aria-pressed={path.id === selected.id}
+                  onClick={() => setSelectedId(path.id)}
+                >
+                  {surfaced.has(path.id) ? `Обход ${i + 1}` : `Путь ${numbers.get(path.id) ?? i + 1}`}
+                  <small>{surfaced.has(path.id) ? "был скрыт" : "был и раньше"}</small>
+                </button>
+              ))}
+            </div>
+          )}
+          <StandDiagram
+            lab={lab}
+            names={names}
+            paths={ordered}
+            selected={selected}
+            coverage={lab.live?.node_coverage ?? report?.snapshot.node_coverage ?? []}
+            minHeight={300}
+          />
+          <PathSteps path={selected} names={names} />
+          {left > ordered.length && (
+            <p className="muted">
+              Показано {ordered.length} из {left}.
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Proof({ plan, report, store }: { plan: RemediationPlan; report: Report; store: LabStore }) {
+  const byId = measuresById(report);
+  const checked = plan.checked_subsets_count ?? 0;
+  const smaller = plan.proof_table.filter(
+    (row) => row.reason === "residual_paths" && row.measure_ids.length < plan.total_measures_count
+  );
+  const best = smaller.length
+    ? Math.min(...smaller.map((row) => row.remaining_paths_count ?? Number.POSITIVE_INFINITY))
+    : null;
+  const bestRow = smaller.find((row) => row.remaining_paths_count === best);
+
+  const heading: Record<RemediationPlan["optimality_status"], string> = {
+    minimal_proven:
+      plan.total_measures_count === 1
+        ? "Почему хватит одной правки"
+        : `Почему меньше ${countOf(plan.total_measures_count, "правки", "правок", "правок")} не хватит`,
+    feasible_unproven: "План подходит, но минимальность не доказана",
+    infeasible_conflict: "Любой план что-то ломает",
+    search_incomplete: "Поиск плана не завершён",
+    data_incomplete: "Предварительно: данные неполные",
+  };
+
+  return (
+    <section className="panel proof">
+      <h2>{heading[plan.optimality_status]}</h2>
+      {plan.optimality_status === "minimal_proven" ? (
+        <>
+          <p>
+            {checked > 0 && (
+              <>
+                Сервер проверил на модели{" "}
+                <strong>{countOf(checked, "набор", "набора", "наборов")} мер</strong>.{" "}
+              </>
+            )}
+            {plan.total_measures_count === 1
+              ? "Без правок путь остаётся, а эта одна закрывает всё."
+              : "Ни один набор короче не закрывает все пути."}
+          </p>
+          {bestRow && best !== null && Number.isFinite(best) && (
+            <p>
+              Ближайший вариант: «
+              {bestRow.measure_ids.map((id) => measureTitle(byId.get(id) ?? fallback(id))).join("» и «")}
+              ». После него{" "}
+              {best === 1 ? "остаётся 1 путь" : `остаётся ${countOf(best, "путь", "пути", "путей")}`}.
+            </p>
+          )}
+        </>
+      ) : plan.optimality_status === "data_incomplete" ? (
+        <p>
+          План построен по тому, что видно сейчас. Когда ответят все узлы, он может измениться,
+          поэтому минимальным мы его не называем.
+        </p>
+      ) : (
+        <p>{plan.conflict_explanation ? humanize(plan.conflict_explanation, store.lab) : plan.optimality_label}</p>
+      )}
+      {plan.optimality_status === "minimal_proven" && plan.conflict_explanation && (
+        <p>{humanize(plan.conflict_explanation, store.lab)}</p>
+      )}
+      <dl className="forecast">
+        <div>
+          <dt>Путей по расчёту</dt>
+          <dd>
+            {plan.forecast.baseline_confirmed_count} → {plan.forecast.predicted_confirmed_count}
+          </dd>
+        </div>
+        <div>
+          <dt>Рабочие сервисы</dt>
+          <dd>{plan.forecast.ops_safe ? "сохранятся" : "пострадают"}</dd>
+        </div>
+      </dl>
+      <button
+        type="button"
+        className="btn"
+        onClick={() =>
+          document.getElementById("whatif")?.scrollIntoView({ block: "start", behavior: "auto" })
+        }
+      >
+        Проверить свой набор правок
+      </button>
+      {plan.proof_table.length > 0 && (
+        <details>
+          <summary>
+            Показать отклонённые наборы{plan.proof_table_truncated ? " (список сокращён)" : ""}
+          </summary>
+          <table className="table">
+            <thead>
+              <tr>
+                <th scope="col">Набор</th>
+                <th scope="col">Почему не подходит</th>
+              </tr>
+            </thead>
+            <tbody>
+              {plan.proof_table.map((row) => (
+                <tr key={row.measure_ids.join("+")}>
+                  <td className="mono">{row.measure_ids.join(" + ")}</td>
+                  <td>
+                    {row.reason === "residual_paths"
+                      ? `остаётся путей: ${row.remaining_paths_count ?? "?"}`
+                      : row.reason === "breaks_operation"
+                        ? `ломает: ${row.broken_operations.map((id) => operationName(id, store.lab)).join(", ")}`
+                        : "лишает наблюдения за узлом"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+    </section>
+  );
+}
+
+const fallback = (id: string) => ({ title: id }) as RemediationMeasureSpec;
+
+function Instruction({ label, text }: { label: string; text: string }) {
+  const manual = manualInstruction(text);
+  return manual ? (
+    <p className="manual-step">
+      <Tag tone="warn">делается вручную</Tag> {manual}
+    </p>
+  ) : (
+    <Command label={label} text={text} />
+  );
+}
+
+function MeasureCard({
+  measure,
+  order,
+  closes,
+  store,
+}: {
+  measure: RemediationMeasureSpec;
+  order: number;
+  closes: number[];
+  store: LabStore;
+}) {
+  const breaks = measure.breaks_operations.map((id) => operationName(id, store.lab));
+  return (
+    <li className="panel measure">
+      <header>
+        <span className="step-mark step-mark-plan" aria-hidden="true">
+          {order}
+        </span>
+        <div>
+          <h2>{measureTitle(measure)}</h2>
+          <p>
+            {closes.length > 0 && (
+              <strong>
+                Закрывает {closes.length === 1 ? "путь" : "пути"} {joinNumbers(closes)}.{" "}
+              </strong>
+            )}
+            {measure.description}
+          </p>
+        </div>
+      </header>
+      {measure.needs_owner_approval && (
+        <Notice tone="warn" title="Владелец ещё не согласовал эту меру">
+          Она построена по фактам снимка. Перед выполнением получите согласие: {measure.owner}.
+        </Notice>
+      )}
+      <Instruction label={measureTitle(measure)} text={measure.command_template} />
+      <dl className="measure-facts">
+        <div>
+          <dt>
+            <ToneIcon tone={breaks.length > 0 ? "danger" : "ok"} size={17} /> Риск для сервисов
+          </dt>
+          <dd>
+            {breaks.length > 0
+              ? `Перестанет работать: ${breaks.join(", ")}`
+              : humanize(measure.service_risk, store.lab)}
+          </dd>
+        </div>
+        <div>
+          <dt>Как убедиться</dt>
+          <dd>{humanize(measure.verification_step, store.lab)}</dd>
+        </div>
+        <div>
+          <dt>Кто делает</dt>
+          <dd>{measure.owner}</dd>
+        </div>
+      </dl>
+      <details>
+        <summary>Как отменить и что проверить заранее</summary>
+        <Instruction label={`откат: ${measureTitle(measure)}`} text={measure.rollback_command} />
+        {measure.preconditions.length > 0 && (
+          <ul className="bullets">
+            {measure.preconditions.map((text) => (
+              <li key={text}>{text}</li>
+            ))}
+          </ul>
+        )}
+      </details>
+    </li>
+  );
+}
