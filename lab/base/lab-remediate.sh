@@ -4,8 +4,7 @@ set -euo pipefail
 # Manual remediation & rollback script invoked explicitly by operator via `docker exec`.
 # Never executed automatically by the application (SPEC 6, AUTO_REMEDIATE=false).
 
-SSHD_CONFIG="/etc/ssh/sshd_config"
-SSHD_CONFIG_D="/etc/ssh/sshd_config.d"
+LAB_CONFIG="/usr/local/bin/lab-config.py"
 LAB_KEYS_DIR="/etc/lab-keys"
 LAB_KEYS_SRC_DIR="/etc/lab-keys-src"
 BACKUP_DIR="/etc/lab-keys/backups"
@@ -15,88 +14,70 @@ mkdir -p "$BACKUP_DIR" "$STATE_DIR"
 
 usage() {
   cat >&2 <<'EOF'
-Usage: lab-remediate.sh <subcommand>
+Использование: lab-remediate.sh <команда> [аргументы]
 
-Supported subcommands:
-  restrict-ssh-user         Restrict sshd ListenAddress to mgmt/core (exclude user 172.29.0.0/24)
-  restore-ssh-user          Restore sshd ListenAddress to all interfaces
-  revoke-bak-root-key       Revoke bak public key from /root/.ssh/authorized_keys
-  restore-bak-root-key      Restore bak public key to /root/.ssh/authorized_keys
-  disable-ssh-password-auth Set PasswordAuthentication no in sshd_config
-  enable-ssh-password-auth  Set PasswordAuthentication yes in sshd_config
-  revoke-ws-key             Revoke ws public key from authorized_keys
-  restore-ws-key            Restore ws public key to authorized_keys
-  patch-sim-web-01          Deactivate simulated vulnerability SIM-WEB-01 state on web
-  restore-sim-web-01        Restore simulated vulnerability SIM-WEB-01 state on web
-  remove-web-app-cred       Remove debug credential web->app:22 state on web
-  restore-web-app-cred      Restore debug credential web->app:22 state on web
-  restore-db-access         Restore db:5432 and ssh:22 access on db
-  restore-core-access       Restore core network access on bak
+Общие меры и их откат (любой узел):
+  revoke-key <user> <SHA256:…>    Отозвать доверие к публичному ключу
+  restore-key <user> <SHA256:…>   Вернуть отозванный ключ
+  disable-ssh-password-auth       Запретить вход в SSH по паролю
+  enable-ssh-password-auth        Вернуть вход в SSH по паролю
+  lock-account <user>             Закрыть вход учётной записи
+  unlock-account <user>           Вернуть вход учётной записи
+  restrict-ssh <user|core>        Не принимать SSH из указанной сети
+  restore-ssh <user|core>         Снова принимать SSH из указанной сети
+
+Меры базового каталога:
+  restrict-ssh-user, restore-ssh-user            SSH из сети user
+  revoke-bak-root-key, restore-bak-root-key      Ключ bak у root
+  revoke-ws-key, restore-ws-key                  Ключ ws
+  patch-sim-web-01, restore-sim-web-01           Имитация SIM-WEB-01 на web
+  remove-web-app-cred, restore-web-app-cred      Отладочный доступ web -> app:22
+  restore-db-access                              Вернуть доступ к db:5432 и SSH
+  restore-core-access                            Вернуть доступ узла в сеть core
 EOF
 }
 
-reload_sshd() {
-  sshd -t
-  if [[ -f /var/run/sshd.pid ]]; then
-    local pid
-    pid="$(cat /var/run/sshd.pid 2>/dev/null || true)"
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      kill -HUP "$pid"
-      return 0
-    fi
-  fi
-  if pgrep -x sshd >/dev/null 2>&1; then
-    pkill -HUP -x sshd || true
-  else
-    /usr/sbin/sshd
-  fi
+say() { echo "[lab-remediate] $*"; }
+
+die() {
+  echo "[lab-remediate] $*" >&2
+  exit 1
 }
 
-update_sshd_directives() {
-  # Usage: update_sshd_directives KEY_TO_REMOVE_REGEX NEW_LINES_NEWLINE_SEPARATED
-  local remove_regex="$1"
-  local new_block="$2"
+require_user() {
+  [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "Недопустимое имя учётной записи"
+  getent passwd "$1" >/dev/null || die "Учётной записи $1 нет на узле"
+}
 
-  # Ensure drop-in files do not shadow main sshd_config directives (first-match-wins).
-  if [[ -d "$SSHD_CONFIG_D" ]]; then
-    local f
-    for f in "$SSHD_CONFIG_D"/*.conf; do
-      [[ -e "$f" ]] || continue
-      python3 - "$f" "$remove_regex" <<'PY'
-import re, sys
-from pathlib import Path
+require_fingerprint() {
+  [[ "$1" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die "Отпечаток должен иметь вид SHA256:… (43 символа)"
+}
 
-path = Path(sys.argv[1])
-pattern = re.compile(sys.argv[2], re.IGNORECASE)
-lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-filtered = [line for line in lines if not pattern.match(line.strip())]
-path.write_text("\n".join(filtered) + ("\n" if filtered else ""), encoding="utf-8")
-PY
-    done
+require_network() {
+  [[ "$1" =~ ^(user|core)$ ]] || die "Сеть должна быть user или core"
+}
+
+sshd_listens() { ss -tlnp | grep -q '"sshd"'; }
+
+# Apply sshd settings to the running daemon. A stopped daemon is started only on `start`:
+# a protective measure must not open a new service.
+reload_sshd() {
+  sshd -t || die "Ошибка в настройках sshd, служба оставлена в прежнем состоянии"
+  if sshd_listens; then
+    pkill -HUP -x sshd || true
+    sleep 0.2
+  elif [[ "${1:-}" == "start" ]]; then
+    /usr/sbin/sshd
+  else
+    say "sshd не запущен: настройка вступит в силу при запуске"
+    return 0
   fi
-
-  python3 - "$SSHD_CONFIG" "$remove_regex" "$new_block" <<'PY'
-import re, sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-pattern = re.compile(sys.argv[2], re.IGNORECASE)
-new_block = sys.argv[3].strip()
-
-lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-filtered = [line for line in lines if not pattern.match(line.strip())]
-
-if new_block:
-    new_lines = new_block.splitlines()
-    insert_idx = len(filtered)
-    for idx, line in enumerate(filtered):
-        if re.match(r"^\s*Match\b", line, re.IGNORECASE):
-            insert_idx = idx
-            break
-    filtered = filtered[:insert_idx] + new_lines + filtered[insert_idx:]
-
-path.write_text("\n".join(filtered) + "\n", encoding="utf-8")
-PY
+  local _
+  for _ in {1..20}; do
+    sshd_listens && return 0
+    sleep 0.1
+  done
+  die "sshd не слушает порт после применения настроек"
 }
 
 revoke_key_from_file() {
@@ -107,7 +88,7 @@ revoke_key_from_file() {
   local pub_key_file="$5"
 
   if [[ ! -f "$auth_file" ]]; then
-    echo "[lab-remediate] $auth_file does not exist, nothing to revoke"
+    echo "[lab-remediate] Файла $auth_file нет, отзывать нечего"
     return 0
   fi
 
@@ -153,9 +134,9 @@ if removed:
     merged = existing + [r for r in removed if r not in existing]
     backup_path.write_text("\n".join(merged) + "\n", encoding="utf-8")
     auth_path.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
-    print(f"[lab-remediate] Revoked {len(removed)} key(s) from {auth_path}")
+    print(f"[lab-remediate] Отозвано ключей: {len(removed)} ({auth_path})")
 else:
-    print(f"[lab-remediate] No matching key found in {auth_path} (already revoked)")
+    print(f"[lab-remediate] Ключа нет в {auth_path}: уже отозван")
 PY
 
   chown "$owner" "$auth_file"
@@ -181,7 +162,7 @@ restore_key_to_file() {
   fi
 
   if [[ -z "$source_file" ]]; then
-    echo "[lab-remediate] No backup or public key found to restore into $auth_file" >&2
+    echo "[lab-remediate] Нет ни резервной копии, ни публичного ключа для $auth_file" >&2
     return 1
   fi
 
@@ -205,46 +186,98 @@ for line in to_restore:
         added += 1
 
 auth_path.write_text("\n".join(existing) + ("\n" if existing else ""), encoding="utf-8")
-print(f"[lab-remediate] Restored {added} key(s) to {auth_path}")
+print(f"[lab-remediate] Возвращено ключей: {added} ({auth_path})")
 PY
 
   chown "$owner" "$auth_file"
   chmod 600 "$auth_file"
+  # A stale backup would bring back outdated lines on the next restore.
+  rm -f "$backup_file"
 }
 
-cmd_restrict_ssh_user() {
-  local addrs
-  addrs="$(ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -E '^(172\.28\.|172\.30\.)' || true)"
-  if [[ -z "$addrs" ]]; then
-    addrs=$'172.28.0.14\n172.30.0.14'
+cmd_restrict_ssh() {
+  require_network "$1"
+  "$LAB_CONFIG" restrict-listen "$1"
+  reload_sshd
+  if [[ "$("$LAB_CONFIG" ssh-open-in "$1")" == "yes" ]]; then
+    die "SSH всё ещё доступен из сети $1: запущен отдельный sshd со своими настройками, остановите его вручную"
   fi
-
-  local block="AddressFamily inet"
-  while IFS= read -r ip; do
-    [[ -n "$ip" ]] && block+=$'\n'"ListenAddress $ip"
-  done <<< "$addrs"
-
-  update_sshd_directives '^(ListenAddress|AddressFamily)\b' "$block"
-  reload_sshd
-  echo "[lab-remediate] sshd restricted to non-user interfaces"
+  say "SSH больше не принимает подключения из сети $1"
 }
 
-cmd_restore_ssh_user() {
-  update_sshd_directives '^(ListenAddress|AddressFamily)\b' ""
+cmd_restore_ssh() {
+  require_network "$1"
+  "$LAB_CONFIG" restore-listen "$1"
   reload_sshd
-  echo "[lab-remediate] sshd ListenAddress restored to all interfaces"
+  say "SSH снова принимает подключения из сети $1"
 }
 
 cmd_disable_ssh_password_auth() {
-  update_sshd_directives '^PasswordAuthentication\b' "PasswordAuthentication no"
+  "$LAB_CONFIG" disable-password
   reload_sshd
-  echo "[lab-remediate] PasswordAuthentication set to no"
+  if [[ "$("$LAB_CONFIG" password-state)" == "yes" ]]; then
+    die "Пароль всё ещё принимается: sshd запущен с параметром, который важнее файла настроек. Перезапустите его без этого параметра"
+  fi
+  say "Вход в SSH по паролю запрещён"
 }
 
 cmd_enable_ssh_password_auth() {
-  update_sshd_directives '^PasswordAuthentication\b' "PasswordAuthentication yes"
+  "$LAB_CONFIG" enable-password
   reload_sshd
-  echo "[lab-remediate] PasswordAuthentication set to yes"
+  if [[ "$("$LAB_CONFIG" password-state)" == "yes" ]]; then
+    say "Вход в SSH по паролю разрешён"
+  else
+    say "Прежние настройки возвращены: вход по паролю был запрещён и до меры"
+  fi
+}
+
+cmd_revoke_key() {
+  require_user "$1"
+  require_fingerprint "$2"
+  "$LAB_CONFIG" revoke-key "$1" "$2"
+}
+
+cmd_restore_key() {
+  require_user "$1"
+  require_fingerprint "$2"
+  "$LAB_CONFIG" restore-key "$1" "$2"
+}
+
+# Password state comes from `passwd -S` only; hashes are never read.
+password_enabled() { [[ "$(passwd -S "$1" | awk '{print $2}')" == "P" ]]; }
+
+cmd_lock_account() {
+  local user="$1" state="$STATE_DIR/locked-$1"
+  require_user "$user"
+  [[ "$(id -u "$user")" != "0" ]] || die "root не блокируется: отзовите ключ или запретите вход по паролю"
+  local shell expires had_password=no
+  shell="$(getent passwd "$user" | cut -d: -f7)"
+  if [[ -f "$state" && "$shell" == /usr/sbin/nologin ]]; then
+    say "Вход учётной записи $user уже закрыт"
+    return 0
+  fi
+  expires="$(LC_ALL=C chage -l -i "$user" | awk -F': *' '/^Account expires/ {print $2}')"
+  if password_enabled "$user"; then had_password=yes; fi
+  printf '%s\n%s\n%s\n' "$shell" "${expires/never/}" "$had_password" > "$state"
+  # Expiry and shell also close key-based login, which a locked password alone does not.
+  usermod -s /usr/sbin/nologin -e 1 "$user"
+  if [[ "$had_password" == yes ]]; then usermod -L "$user"; fi
+  say "Вход учётной записи $user закрыт (пароль и ключи)"
+}
+
+cmd_unlock_account() {
+  local user="$1" state="$STATE_DIR/locked-$1"
+  require_user "$user"
+  if [[ ! -f "$state" ]]; then
+    say "Учётная запись $user не блокировалась этой командой"
+    return 0
+  fi
+  local saved
+  mapfile -t saved < "$state"
+  usermod -s "${saved[0]}" -e "${saved[1]}" "$user"
+  if [[ "${saved[2]}" == yes ]]; then usermod -U "$user"; fi
+  rm -f "$state"
+  say "Вход учётной записи $user возвращён"
 }
 
 cmd_revoke_bak_root_key() {
@@ -307,13 +340,13 @@ cmd_restore_ws_key() {
 cmd_patch_sim_web_01() {
   printf "patched\n" > "$STATE_DIR/sim-web-01.patched"
   printf "false\n" > "$STATE_DIR/sim-web-01.enabled"
-  echo "[lab-remediate] SIM-WEB-01 patched"
+  echo "[lab-remediate] Имитация SIM-WEB-01 отключена"
 }
 
 cmd_restore_sim_web_01() {
   rm -f "$STATE_DIR/sim-web-01.patched"
   printf "true\n" > "$STATE_DIR/sim-web-01.enabled"
-  echo "[lab-remediate] SIM-WEB-01 restored"
+  echo "[lab-remediate] Имитация SIM-WEB-01 возвращена"
 }
 
 cmd_remove_web_app_cred() {
@@ -324,7 +357,7 @@ cmd_remove_web_app_cred() {
       rm -f "$candidate"
     fi
   done
-  echo "[lab-remediate] web->app debug credential removed"
+  echo "[lab-remediate] Отладочный доступ web -> app:22 удалён"
 }
 
 cmd_restore_web_app_cred() {
@@ -342,13 +375,13 @@ cmd_restore_web_app_cred() {
   if [[ -f "$BACKUP_DIR/cred-web-app-ssh.json.bak" ]]; then
     cp -f "$BACKUP_DIR/cred-web-app-ssh.json.bak" "$STATE_DIR/cred-web-app-ssh.json"
   fi
-  echo "[lab-remediate] web->app debug credential restored"
+  echo "[lab-remediate] Отладочный доступ web -> app:22 возвращён"
 }
 
 cmd_restore_db_access() {
   rm -f "$STATE_DIR/db-access-blocked"
-  update_sshd_directives '^(ListenAddress|AddressFamily)\b' ""
-  reload_sshd
+  "$LAB_CONFIG" restore-listen-all
+  reload_sshd start
   if command -v iptables >/dev/null 2>&1; then
     iptables -D INPUT -p tcp --dport 5432 -j DROP 2>/dev/null || true
     iptables -D INPUT -p tcp --dport 22 -j DROP 2>/dev/null || true
@@ -356,7 +389,7 @@ cmd_restore_db_access() {
   if [[ -f /etc/lab-node/service.sh ]] && ! ss -tln | grep -q ':5432\b'; then
     bash /etc/lab-node/service.sh &
   fi
-  echo "[lab-remediate] db:5432 and ssh:22 access restored"
+  echo "[lab-remediate] Доступ к db:5432 и SSH возвращён"
 }
 
 cmd_restore_core_access() {
@@ -371,18 +404,31 @@ cmd_restore_core_access() {
       ip link set "$iface" up 2>/dev/null || true
     fi
   done
-  echo "[lab-remediate] core network access restored"
+  echo "[lab-remediate] Доступ в сеть core возвращён"
 }
 
 main() {
-  if [[ $# -ne 1 ]]; then
+  local command="${1:-}"
+  [[ $# -eq 0 ]] || shift
+  local expected=0
+  case "$command" in
+    revoke-key | restore-key) expected=2 ;;
+    lock-account | unlock-account | restrict-ssh | restore-ssh) expected=1 ;;
+  esac
+  if [[ -z "$command" || $# -ne $expected ]]; then
     usage
     exit 1
   fi
 
-  case "$1" in
-    restrict-ssh-user) cmd_restrict_ssh_user ;;
-    restore-ssh-user) cmd_restore_ssh_user ;;
+  case "$command" in
+    revoke-key) cmd_revoke_key "$1" "$2" ;;
+    restore-key) cmd_restore_key "$1" "$2" ;;
+    lock-account) cmd_lock_account "$1" ;;
+    unlock-account) cmd_unlock_account "$1" ;;
+    restrict-ssh) cmd_restrict_ssh "$1" ;;
+    restore-ssh) cmd_restore_ssh "$1" ;;
+    restrict-ssh-user) cmd_restrict_ssh user ;;
+    restore-ssh-user) cmd_restore_ssh user ;;
     revoke-bak-root-key) cmd_revoke_bak_root_key ;;
     restore-bak-root-key) cmd_restore_bak_root_key ;;
     disable-ssh-password-auth) cmd_disable_ssh_password_auth ;;
@@ -395,9 +441,9 @@ main() {
     restore-web-app-cred) cmd_restore_web_app_cred ;;
     restore-db-access) cmd_restore_db_access ;;
     restore-core-access) cmd_restore_core_access ;;
-    -h|--help|help) usage; exit 0 ;;
+    -h | --help | help) usage; exit 0 ;;
     *)
-      echo "[lab-remediate] Unknown subcommand: $1" >&2
+      echo "[lab-remediate] Неизвестная команда: $command" >&2
       usage
       exit 1
       ;;

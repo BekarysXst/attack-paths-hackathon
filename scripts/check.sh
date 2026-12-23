@@ -22,10 +22,9 @@ done
 echo "[OK] Core governance docs present"
 
 # 2. Shell script syntax check
-bash -n scripts/check.sh
-if [[ -f scripts/reset_lab.sh ]]; then
-  bash -n scripts/reset_lab.sh
-fi
+while IFS= read -r script; do
+  bash -n "$script"
+done < <(find scripts lab -name '*.sh')
 echo "[OK] Shell scripts syntax valid"
 
 # 3. YAML config validation (when config/ and backend/contracts/ exist)
@@ -44,7 +43,7 @@ fi
 # 4. Backend checks (activate once backend/ exists)
 if [[ -d backend ]]; then
   if command -v ruff >/dev/null 2>&1; then
-    ruff check --config backend/pyproject.toml backend tests
+    ruff check --config backend/pyproject.toml backend tests lab
     echo "[OK] ruff check"
   else
     echo "FAIL: ruff not available" >&2
@@ -88,7 +87,11 @@ fi
 
 if [[ "$MODE" == "full" ]]; then
   if [[ -f docker-compose.yml ]]; then
-    docker compose config -q
+    # Secrets are not needed to validate the file, so a clean clone gets throwaway values.
+    dummy_env="$(mktemp)"
+    trap 'rm -f "$dummy_env"' EXIT
+    sed -n 's/^\([A-Z_]*\)=$/\1=check-only/p' .env.example > "$dummy_env"
+    docker compose --env-file "$dummy_env" config -q
     echo "[OK] docker compose config valid"
   fi
   echo "[OK] full check completed"

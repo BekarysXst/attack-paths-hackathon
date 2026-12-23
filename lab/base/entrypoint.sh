@@ -44,7 +44,8 @@ esac
 # 3. Start node application service in background if provided
 if [[ -f /etc/lab-node/service.sh ]]; then
   echo "[entrypoint] Starting /etc/lab-node/service.sh"
-  bash /etc/lab-node/service.sh &
+  # The node token is for the agent only.
+  env -u AGENT_TOKEN bash /etc/lab-node/service.sh &
   sleep 0.2
 fi
 

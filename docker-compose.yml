@@ -34,6 +34,7 @@ services:
     environment:
       NODE_ID: ws
       AGENT_ID: agent-ws
+      AGENT_TOKEN: "${AGENT_TOKEN_WS:?секреты стенда не созданы, запустите ./scripts/up.sh}"
       BACKEND_URL: http://172.28.0.10:8000
       REPORT_INTERVAL_SEC: "10"
       ENABLE_SSHD: "false"
@@ -47,6 +48,7 @@ services:
         ipv4_address: 172.29.0.11
     sysctls:
       net.ipv4.ip_forward: "0"
+    init: true
     restart: unless-stopped
 
   lab-web:
@@ -59,6 +61,7 @@ services:
     environment:
       NODE_ID: web
       AGENT_ID: agent-web
+      AGENT_TOKEN: "${AGENT_TOKEN_WEB:?секреты стенда не созданы, запустите ./scripts/up.sh}"
       BACKEND_URL: http://172.28.0.10:8000
       REPORT_INTERVAL_SEC: "10"
       ENABLE_SSHD: "false"
@@ -76,6 +79,7 @@ services:
         ipv4_address: 172.29.0.12
     sysctls:
       net.ipv4.ip_forward: "0"
+    init: true
     depends_on:
       - lab-app
     restart: unless-stopped
@@ -90,6 +94,7 @@ services:
     environment:
       NODE_ID: dev
       AGENT_ID: agent-dev
+      AGENT_TOKEN: "${AGENT_TOKEN_DEV:?секреты стенда не созданы, запустите ./scripts/up.sh}"
       BACKEND_URL: http://172.28.0.10:8000
       REPORT_INTERVAL_SEC: "10"
       ENABLE_SSHD: "true"
@@ -103,6 +108,7 @@ services:
         ipv4_address: 172.29.0.13
     sysctls:
       net.ipv4.ip_forward: "0"
+    init: true
     restart: unless-stopped
 
   lab-app:
@@ -115,6 +121,7 @@ services:
     environment:
       NODE_ID: app
       AGENT_ID: agent-app
+      AGENT_TOKEN: "${AGENT_TOKEN_APP:?секреты стенда не созданы, запустите ./scripts/up.sh}"
       BACKEND_URL: http://172.28.0.10:8000
       REPORT_INTERVAL_SEC: "10"
       ENABLE_SSHD: "true"
@@ -134,6 +141,7 @@ services:
         ipv4_address: 172.30.0.14
     sysctls:
       net.ipv4.ip_forward: "0"
+    init: true
     depends_on:
       - lab-db
     restart: unless-stopped
@@ -148,6 +156,7 @@ services:
     environment:
       NODE_ID: bak
       AGENT_ID: agent-bak
+      AGENT_TOKEN: "${AGENT_TOKEN_BAK:?секреты стенда не созданы, запустите ./scripts/up.sh}"
       BACKEND_URL: http://172.28.0.10:8000
       REPORT_INTERVAL_SEC: "10"
       ENABLE_SSHD: "true"
@@ -168,6 +177,7 @@ services:
         ipv4_address: 172.30.0.15
     sysctls:
       net.ipv4.ip_forward: "0"
+    init: true
     depends_on:
       - lab-db
     restart: unless-stopped
@@ -182,6 +192,7 @@ services:
     environment:
       NODE_ID: db
       AGENT_ID: agent-db
+      AGENT_TOKEN: "${AGENT_TOKEN_DB:?секреты стенда не созданы, запустите ./scripts/up.sh}"
       BACKEND_URL: http://172.28.0.10:8000
       REPORT_INTERVAL_SEC: "10"
       ENABLE_SSHD: "true"
@@ -199,6 +210,7 @@ services:
         ipv4_address: 172.30.0.16
     sysctls:
       net.ipv4.ip_forward: "0"
+    init: true
     restart: unless-stopped
 
   backend:
@@ -207,13 +219,16 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     image: attack-paths-backend:latest
+    # The UI reaches the API through nginx; direct access stays on this machine.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       LAB_MODE: lab
       AUTO_REMEDIATE: "false"
       CONFIG_DIR: /app/config
       DB_PATH: /app/data/attack_paths.sqlite3
+      AGENT_TOKENS: "ws=${AGENT_TOKEN_WS},web=${AGENT_TOKEN_WEB},dev=${AGENT_TOKEN_DEV},app=${AGENT_TOKEN_APP},bak=${AGENT_TOKEN_BAK},db=${AGENT_TOKEN_DB}"
+      OPERATOR_CODE: "${OPERATOR_CODE:?код оператора не создан, запустите ./scripts/up.sh}"
     volumes:
       - backend_data:/app/data
       - ./config:/app/config:ro

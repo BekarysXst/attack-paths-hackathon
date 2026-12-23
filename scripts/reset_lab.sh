@@ -4,42 +4,27 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-LAB_SERVICES=(lab-ws lab-web lab-dev lab-app lab-bak lab-db)
+# shellcheck source=scripts/lab_lib.sh
+source scripts/lab_lib.sh
 TIMEOUT_SEC="${RESET_TIMEOUT_SEC:-60}"
 
-echo "=== Resetting 6-node educational lab to clean baseline ==="
+echo "=== Сброс стенда к исходному состоянию ==="
+./scripts/init_env.sh
 
-# Tear down lab containers and anonymous volumes cleanly without disturbing unrelated hosts.
+# Everything a jury or a measure changes lives in the containers' writable layer and network
+# attachments, so recreating the six nodes brings back the exact baseline.
 if [[ "${RESET_ALL:-0}" == "1" ]]; then
-  docker compose down -v --remove-orphans
-  docker compose up -d --force-recreate
+  docker compose down -v --remove-orphans -t 2
+  started="$(now_epoch)"
+  docker compose up -d
 else
-  docker compose rm -sfv "${LAB_SERVICES[@]}" >/dev/null 2>&1 || true
-  docker compose up -d --force-recreate "${LAB_SERVICES[@]}"
+  started="$(now_epoch)"
+  docker compose up -d --no-deps --force-recreate -V -t 2 "${LAB_SERVICES[@]}"
+  # Recreated only when their settings changed, for example after new tokens in .env.
+  docker compose up -d --no-deps backend frontend
 fi
 
-echo "=== Waiting for 6/6 lab containers to be running ==="
-deadline=$((SECONDS + TIMEOUT_SEC))
-while true; do
-  running_count=0
-  for svc in "${LAB_SERVICES[@]}"; do
-    state="$(docker inspect -f '{{.State.Running}}' "$svc" 2>/dev/null || echo "false")"
-    if [[ "$state" == "true" ]]; then
-      running_count=$((running_count + 1))
-    fi
-  done
-
-  if [[ "$running_count" -eq "${#LAB_SERVICES[@]}" ]]; then
-    echo "[OK] Lab nodes running: ${running_count}/${#LAB_SERVICES[@]}"
-    break
-  fi
-
-  if (( SECONDS >= deadline )); then
-    echo "FAIL: timed out waiting for 6/6 lab nodes (running=${running_count}/6)" >&2
-    exit 1
-  fi
-  sleep 1
-done
+wait_backend "$TIMEOUT_SEC"
 
 wait_http_ok() {
   local name="$1"
@@ -64,20 +49,24 @@ with opener.open(req, timeout=5) as resp:
         sys.exit(1)
 PY
     then
-      echo "[OK] ${name} passed (${method} ${url})"
+      echo "[OK] ${name} работает"
       return 0
     fi
 
     if (( SECONDS >= local_deadline )); then
-      echo "FAIL: ${name} did not succeed within ${TIMEOUT_SEC}s (${method} ${url})" >&2
+      echo "Ошибка: ${name} не заработала за ${TIMEOUT_SEC} с (${method} ${url})" >&2
       return 1
     fi
     sleep 1
   done
 }
 
-echo "=== Verifying mandatory working operations (SPEC 2.2) ==="
+echo "=== Проверка обязательных рабочих операций (SPEC 2.2) ==="
 wait_http_ok "web_health" "GET" "http://172.28.0.12:8080/healthz"
 wait_http_ok "backup_verify" "POST" "http://172.28.0.15:9090/backup/verify"
+wait_fresh_nodes "$started" "$TIMEOUT_SEC"
 
-echo "=== Lab reset complete (6/6 nodes ready, web_health & backup_verify OK) ==="
+echo "=== Стенд в исходном состоянии: 6 из 6 узлов, рабочие операции выполняются (${SECONDS} с) ==="
+if [[ "${RESET_ALL:-0}" != "1" ]]; then
+  echo "Ручные факты и история проверок сохранены. Удалить и их: RESET_ALL=1 ./scripts/reset_lab.sh"
+fi
