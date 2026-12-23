@@ -56,7 +56,7 @@ const api = async (method, path, body) => {
 async function cleanUp() {
   const { active_round_id: active } = await api('GET', '/lab');
   if (active) await api('POST', `/rounds/${active}/stop`, { reason: 'Приёмка: раунд не завершился' });
-  const { facts } = await api('GET', '/facts');
+  const { items: facts } = await api('GET', '/facts');
   for (const fact of facts) {
     if (fact.source === 'manual' && fact.status === 'active' && fact.attributes.target_user === 'temp') {
       await api('POST', `/facts/${fact.id}/revoke`, { reason: 'Приёмка: слабость убрана', author: 'acceptance' });
