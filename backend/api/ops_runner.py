@@ -24,6 +24,12 @@ class OperationsRunnerProtocol(Protocol):
         """Run all mandatory working operations defined in inventory."""
 
 
+def _safe_detail(value: object) -> str:
+    """Service answers are shown on the screen: keep a short plain word, drop the rest."""
+    text = "".join(ch if ch.isalnum() or ch in "_-. " else " " for ch in str(value))
+    return " ".join(text.split())[:80] or "unexpected_status"
+
+
 def _default_client_factory(timeout_sec: float) -> httpx.Client:
     return httpx.Client(timeout=timeout_sec)
 
@@ -142,7 +148,7 @@ class WorkingOperationsRunner:
                     duration_ms=duration_ms,
                     details="HTTP 200, status=ok",
                 )
-            detail_reason = str(
+            detail_reason = _safe_detail(
                 payload.get("detail") or payload.get("status") or "unexpected_status"
             )
             return OperationCheckResult(
@@ -177,7 +183,9 @@ class WorkingOperationsRunner:
                 details="HTTP 200, резервная копия проверена во временной области",
             )
 
-        detail_reason = str(payload.get("detail") or status_val or "verification_failed")
+        detail_reason = _safe_detail(
+            payload.get("detail") or status_val or "verification_failed"
+        )
         return OperationCheckResult(
             operation_id=op.id,
             name=op.name,

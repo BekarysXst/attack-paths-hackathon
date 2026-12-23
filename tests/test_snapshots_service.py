@@ -10,11 +10,13 @@ import pytest
 from backend.contracts import (
     AgentNodeReport,
     AuthorizedKeyReport,
+    Fact,
     FactSource,
     FactStatus,
     FactType,
     InventoryConfig,
     ListeningServiceReport,
+    LocalAccountReport,
     ManualFactCreateRequest,
     ManualFactRevokeRequest,
     NodeCoverageStatus,
@@ -33,7 +35,11 @@ from backend.snapshots import (
     ManualFactsService,
     RecordNotFoundError,
     SnapshotService,
+    diff_facts,
+    facts_fingerprint,
+    nodes_with_fresh_reports,
 )
+from backend.snapshots.db import AgentReportHead
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
@@ -811,3 +817,219 @@ def test_agent_report_to_facts_deterministic_and_model_compatible(
     assert eval_res.complete_search is True
     assert eval_res.found_confirmed_count >= 2
     assert any(p.nodes_involved == ["ws", "app", "db"] for p in eval_res.confirmed_paths)
+
+
+def test_new_report_fields_become_facts_as_agreed(inventory: InventoryConfig) -> None:
+    report = _make_report(
+        "bak",
+        "agent-bak",
+        utc_now(),
+        listening_services=[
+            ListeningServiceReport(
+                port=2222, service="tcp-2222", bind_address="172.29.0.15", zones=["user"]
+            ),
+            ListeningServiceReport(
+                port=2222, service="ssh", bind_address="172.30.0.15", zones=["core"]
+            ),
+            ListeningServiceReport(
+                port=8080, service="http", bind_address="172.29.0.15", zones=["user"]
+            ),
+        ],
+        sshd_config=SshdEffectiveConfigReport(
+            running=True, ports=[2222], password_authentication=True, permit_root_login="no"
+        ),
+        authorized_keys=[
+            AuthorizedKeyReport(
+                target_user="deploy",
+                key_id="K1",
+                from_restrictions=["!172.29.0.13", "172.29.0.0/24"],
+                target_is_admin=True,
+            ),
+            AuthorizedKeyReport(target_user="ops", key_id="K1"),
+            AuthorizedKeyReport(target_user="ops", key_id="K1"),
+        ],
+        public_key_identities=[
+            PublicKeyIdentityReport(user="ops", key_id="K2", requires_admin=True),
+            PublicKeyIdentityReport(user="ops", key_id="K2", origin="ssh_dir"),
+        ],
+    )
+    report.local_accounts = [
+        LocalAccountReport(user="ops", pwd_login="enabled"),
+        LocalAccountReport(user="audit", is_admin=True, pwd_login="locked"),
+    ]
+    facts = SnapshotService.agent_report_to_facts(report, fresh=True)
+    assert len({f.id for f in facts}) == len(facts)
+    by_type: dict[FactType, list[dict[str, object]]] = {}
+    for fact in facts:
+        by_type.setdefault(fact.fact_type, []).append(fact.attributes)
+
+    ssh = [a for a in by_type[FactType.OPEN_PORT] if a["port"] == 2222]
+    assert [a["service"] for a in ssh] == ["ssh", "ssh"]
+    assert all(a["password_authentication"] is True and a["sshd_running"] is True for a in ssh)
+    web = next(a for a in by_type[FactType.OPEN_PORT] if a["port"] == 8080)
+    assert "password_authentication" not in web
+
+    trusts = {str(a["target_user"]): a for a in by_type[FactType.SSH_KEY_TRUST]}
+    assert len(by_type[FactType.SSH_KEY_TRUST]) == 2
+    assert trusts["deploy"]["from_restrictions"] == ["!172.29.0.13", "172.29.0.0/24"]
+    assert trusts["deploy"]["target_is_admin"] is True
+    assert by_type[FactType.SSH_KEY_IDENTITY] == [
+        {"user": "ops", "key_id": "K2", "requires_admin": False, "origin": "ssh_dir"}
+    ]
+    assert by_type[FactType.LOCAL_ACCOUNT] == [
+        {
+            "user": "audit",
+            "is_admin": True,
+            "login_shell": True,
+            "pwd_login": "locked",
+            "expected": False,
+        },
+        {
+            "user": "ops",
+            "is_admin": False,
+            "login_shell": True,
+            "pwd_login": "enabled",
+            "expected": True,
+        },
+    ]
+
+    report.sshd_config = SshdEffectiveConfigReport(
+        running=True, ports=[2222], config_known=False, password_authentication=True
+    )
+    unknown = [
+        f.attributes
+        for f in SnapshotService.agent_report_to_facts(report, fresh=True)
+        if f.attributes.get("service") == "ssh"
+    ]
+    assert unknown and all(a["password_authentication"] is None for a in unknown)
+
+
+def test_places_outside_inventory_are_ignored(db: Database, inventory: InventoryConfig) -> None:
+    report = _make_report(
+        "ws",
+        "agent-ws",
+        utc_now(),
+        listening_services=[
+            ListeningServiceReport(
+                port=80, service="http", bind_address="0.0.0.0", zones=["user", "mgmt", "home"]
+            )
+        ],
+        peer_reachability=[
+            PeerReachabilityReport(
+                network=net, target_node=node, port=22, service="ssh", reachable=True
+            )
+            for net, node in (("user", "dev"), ("user", "printer"), ("mgmt", "dev"))
+        ],
+    )
+    SnapshotService.ingest_agent_report(db, inventory, report)
+    stored = db.get_latest_agent_reports()["ws"].report
+    assert stored.listening_services[0].zones == ["user"]
+    assert [(p.network, p.target_node) for p in stored.peer_reachability] == [("user", "dev")]
+
+
+def test_ssh_on_another_port_is_not_a_conflict(db: Database, inventory: InventoryConfig) -> None:
+    """Port 22 is closed because sshd moved, so the password fact is still valid."""
+    t0 = utc_now()
+    bak = _make_report(
+        "bak",
+        "agent-bak",
+        t0,
+        listening_services=[
+            ListeningServiceReport(
+                port=2222, service="ssh", bind_address="172.29.0.15", zones=["user"]
+            )
+        ],
+        sshd_config=SshdEffectiveConfigReport(
+            running=True, ports=[2222], password_authentication=True
+        ),
+    )
+    dev = _make_report(
+        "dev",
+        "agent-dev",
+        t0,
+        peer_reachability=[
+            PeerReachabilityReport(
+                network="user", target_node="bak", port=port, service="ssh", reachable=port == 2222
+            )
+            for port in (22, 2222)
+        ],
+    )
+    _ingest_minimal_all_nodes(db, inventory, t0, overrides={"bak": bak, "dev": dev})
+    ManualFactsService.seed_baseline_facts(db, inventory, now=t0)
+    facts = {f.id: f for f in ManualFactsService.list_facts(db, inventory, now=t0).items}
+    assert facts["seed-pwd-dev-bak"].conflict_with_fact_id is None
+
+
+@pytest.mark.parametrize(
+    ("reports", "expected"),
+    [
+        ([(1.0, 1.2)], True),  # collected and received after the start
+        ([(-0.5, 0.5)], False),  # collected before the start
+        ([(-3600.0, 1.0)], False),  # agent clock is behind: one early report proves nothing
+        ([(-3600.0, 1.0), (-3599.0, 2.0)], True),  # the second one was collected after the first
+        ([(-3590.0, 6.0)], True),  # arrived later than any collection may take
+        ([(3600.0, 1.0)], False),  # agent clock is ahead: its time is not trusted either
+        ([(-3.0, -1.0)], False),
+    ],
+)
+def test_fresh_report_rule_survives_clock_skew(
+    reports: list[tuple[float, float]], expected: bool
+) -> None:
+    start = utc_now()
+    heads = [
+        AgentReportHead(
+            id=i,
+            node_id="dev",
+            reported_at=start + timedelta(seconds=collected),
+            received_at=start + timedelta(seconds=received),
+            mgmt_isolation_ok=True,
+        )
+        for i, (collected, received) in enumerate(reports)
+    ]
+    assert (nodes_with_fresh_reports(heads, since=start) == {"dev"}) is expected
+
+
+def test_diff_ignores_time_and_pairs_versions_of_one_thing(inventory: InventoryConfig) -> None:
+    def facts(zones: list[str], *, seconds: int, reachable: bool) -> list[Fact]:
+        ts = utc_now() + timedelta(seconds=seconds)
+        app = _make_report(
+            "app",
+            "agent-app",
+            ts,
+            listening_services=[
+                ListeningServiceReport(port=22, service="ssh", bind_address="0.0.0.0", zones=zones)
+            ],
+        )
+        result = SnapshotService.agent_report_to_facts(app, fresh=seconds == 0)
+        for node in ("ws", "dev"):
+            peer = _make_report(
+                node,
+                f"agent-{node}",
+                ts,
+                peer_reachability=[
+                    PeerReachabilityReport(
+                        network="user",
+                        target_node="app",
+                        port=22,
+                        service="ssh",
+                        reachable=reachable,
+                    )
+                ],
+            )
+            result += SnapshotService.agent_report_to_facts(peer, fresh=True)
+        return result
+
+    base = facts(["core"], seconds=0, reachable=False)
+    later = facts(["core"], seconds=60, reachable=False)
+    assert facts_fingerprint(base) == facts_fingerprint(later)
+    assert diff_facts(base, later).changes == []
+
+    opened = facts(["core", "user"], seconds=60, reachable=True)
+    assert facts_fingerprint(base) != facts_fingerprint(opened)
+    diff = diff_facts(base, opened)
+    assert [(c.kind, c.fact_type) for c in diff.changes] == [
+        ("changed", FactType.OPEN_PORT),
+        ("changed", FactType.NETWORK_REACHABILITY),
+    ]
+    assert diff.changes[1].subject == "Порт app:22 в сети user теперь доступен с узлов: dev, ws"
+    assert len(diff.fact_ids) == 4

@@ -22,14 +22,17 @@ from backend.contracts import (
     FactStatus,
     FactType,
     JuryRound,
+    OperationStatus,
     Report,
     RoundStatus,
     Snapshot,
     SnapshotCompleteness,
+    SnapshotListItem,
     utc_now,
     validate_no_secret_keys_or_values,
 )
 
+DEFAULT_REPORTS_KEEP_PER_NODE = 60
 DEFAULT_MIGRATIONS_PATH = Path(__file__).resolve().with_name("migrations.sql")
 _VERSION_MARKER_RE = re.compile(r"^--\s*@version:\s*(\d+)\s*$")
 _MANUAL_FACTS_VERSION_KEY = "manual_facts_version"
@@ -59,6 +62,35 @@ class StoredAgentReport:
     received_at: datetime
     mgmt_isolation_ok: bool
     report: AgentNodeReport
+
+
+@dataclass(frozen=True, slots=True)
+class AgentReportHead:
+    """Cheap metadata of the latest report of a node (payload is not parsed)."""
+
+    id: int
+    node_id: str
+    reported_at: datetime
+    received_at: datetime
+    mgmt_isolation_ok: bool
+
+
+@dataclass(frozen=True, slots=True)
+class OperationsRecord:
+    """Working operations of a stored report with the context needed to judge them later."""
+
+    snapshot_id: str
+    completed_at: datetime
+    statuses: dict[str, OperationStatus]
+    facts_fingerprint: str | None
+
+
+def _parse_ops_json(raw: str | None) -> dict[str, OperationStatus]:
+    if not raw:
+        return {}
+    return {
+        str(item["operation_id"]): OperationStatus(item["status"]) for item in json.loads(raw)
+    }
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -126,6 +158,25 @@ def _row_to_manual_fact(row: sqlite3.Row) -> Fact:
     )
 
 
+def _row_to_operations_record(row: sqlite3.Row) -> OperationsRecord:
+    return OperationsRecord(
+        snapshot_id=row["id"],
+        completed_at=_from_iso(row["completed_at"]),
+        statuses=_parse_ops_json(row["ops_json"]),
+        facts_fingerprint=row["facts_fingerprint"],
+    )
+
+
+def _row_to_report_head(row: sqlite3.Row) -> AgentReportHead:
+    return AgentReportHead(
+        id=int(row["id"]),
+        node_id=row["node_id"],
+        reported_at=_from_iso(row["reported_at"]),
+        received_at=_from_iso(row["received_at"]),
+        mgmt_isolation_ok=bool(row["mgmt_isolation_ok"]),
+    )
+
+
 class Database:
     """Thread-safe single-writer SQLite persistence layer for snapshots, facts, and rounds."""
 
@@ -134,7 +185,9 @@ class Database:
         db_path: str | Path,
         *,
         migrations_path: str | Path = DEFAULT_MIGRATIONS_PATH,
+        reports_keep_per_node: int = DEFAULT_REPORTS_KEEP_PER_NODE,
     ) -> None:
+        self.reports_keep_per_node = max(2, reports_keep_per_node)
         self.db_path = Path(db_path)
         self.migrations_path = Path(migrations_path)
         self._lock = threading.RLock()
@@ -297,6 +350,7 @@ class Database:
                 ),
             )
             row_id = int(cursor.lastrowid or 0)
+            self._prune_agent_reports(conn, report.node_id)
 
         return StoredAgentReport(
             id=row_id,
@@ -307,6 +361,48 @@ class Database:
             mgmt_isolation_ok=report.mgmt_isolation_ok,
             report=report,
         )
+
+    def _prune_agent_reports(self, conn: sqlite3.Connection, node_id: str) -> None:
+        """Keep only the newest reports of a node; snapshots hold their own copy of the facts."""
+        conn.execute(
+            """
+            DELETE FROM agent_reports
+            WHERE node_id = :node AND id NOT IN (
+                SELECT id FROM agent_reports WHERE node_id = :node
+                ORDER BY received_at DESC, id DESC LIMIT :keep
+            )
+            """,
+            {"node": node_id, "keep": self.reports_keep_per_node},
+        )
+
+    def get_latest_report_heads(self) -> dict[str, AgentReportHead]:
+        """Return latest report metadata per node without reading payloads."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, node_id, reported_at, received_at, mgmt_isolation_ok FROM (
+                    SELECT id, node_id, reported_at, received_at, mgmt_isolation_ok,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY node_id ORDER BY received_at DESC, id DESC
+                        ) AS rn
+                    FROM agent_reports
+                )
+                WHERE rn = 1
+                """
+            ).fetchall()
+        return {row["node_id"]: _row_to_report_head(row) for row in rows}
+
+    def list_report_heads_since(self, since: datetime) -> list[AgentReportHead]:
+        """Return metadata of reports received strictly after `since`, oldest first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, node_id, reported_at, received_at, mgmt_isolation_ok
+                FROM agent_reports WHERE received_at > ? ORDER BY received_at ASC, id ASC
+                """,
+                (_to_iso(since),),
+            ).fetchall()
+        return [_row_to_report_head(row) for row in rows]
 
     def get_latest_agent_reports(self) -> dict[str, StoredAgentReport]:
         """Return the latest report per node_id ordered by received_at DESC, id DESC."""
@@ -507,7 +603,9 @@ class Database:
     # Immutable snapshots
     # ------------------------------------------------------------------
 
-    def save_snapshot(self, snapshot: Snapshot) -> Snapshot:
+    def save_snapshot(
+        self, snapshot: Snapshot, *, facts_fingerprint: str | None = None
+    ) -> Snapshot:
         """Persist an immutable snapshot. Fails if snapshot.id already exists."""
         validate_no_secret_keys_or_values(snapshot.model_dump(mode="json"), field_path="snapshot")
         payload_json = snapshot.model_dump_json()
@@ -539,7 +637,128 @@ class Database:
                 raise ImmutableRecordError(
                     f"Snapshot '{snapshot.id}' already exists and cannot be overwritten"
                 ) from exc
+            conn.execute(
+                """
+                INSERT INTO snapshot_index (
+                    snapshot_id, mode, target_node, inventory_version, mgmt_isolation_ok,
+                    facts_count, facts_fingerprint
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    snapshot.id,
+                    snapshot.mode.value,
+                    snapshot.target_node,
+                    snapshot.inventory_version,
+                    int(snapshot.mgmt_isolation_ok),
+                    len(snapshot.facts),
+                    facts_fingerprint,
+                ),
+            )
         return snapshot
+
+    def save_snapshot_with_report(
+        self, snapshot: Snapshot, report: Report, *, facts_fingerprint: str | None = None
+    ) -> None:
+        """Publish a snapshot and its report atomically: readers never see one without the other."""
+        with self.transaction():
+            self.save_snapshot(snapshot, facts_fingerprint=facts_fingerprint)
+            self.save_report(report)
+
+    def list_snapshot_items(
+        self, *, goal_id: str | None = None, limit: int = 50, offset: int = 0
+    ) -> list[SnapshotListItem]:
+        """List snapshot metadata newest first without reading snapshot payloads."""
+        where_sql = "WHERE s.goal_id = ?" if goal_id is not None else ""
+        params: list[object] = [goal_id] if goal_id is not None else []
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT s.id, s.started_at, s.completed_at, s.goal_id, s.completeness,
+                    s.observed_nodes_count, s.expected_nodes_count, s.manual_facts_version,
+                    i.mode, i.target_node, i.mgmt_isolation_ok, i.facts_count,
+                    i.found_confirmed_count
+                FROM snapshots AS s JOIN snapshot_index AS i ON i.snapshot_id = s.id
+                {where_sql}
+                ORDER BY s.completed_at DESC, s.rowid DESC LIMIT ? OFFSET ?
+                """,
+                [*params, limit, offset],
+            ).fetchall()
+        return [
+            SnapshotListItem(
+                id=row["id"],
+                started_at=_from_iso(row["started_at"]),
+                completed_at=_from_iso(row["completed_at"]),
+                mode=row["mode"],
+                goal_id=row["goal_id"],
+                target_node=row["target_node"],
+                completeness=SnapshotCompleteness(row["completeness"]),
+                observed_nodes_count=row["observed_nodes_count"],
+                expected_nodes_count=row["expected_nodes_count"],
+                mgmt_isolation_ok=bool(row["mgmt_isolation_ok"]),
+                manual_facts_version=row["manual_facts_version"],
+                facts_count=row["facts_count"],
+                found_confirmed_count=row["found_confirmed_count"],
+            )
+            for row in rows
+        ]
+
+    def get_latest_snapshot_id(
+        self, *, goal_id: str | None = None, trustworthy_only: bool = False
+    ) -> str | None:
+        """ID of the newest snapshot; `trustworthy_only` = complete and mgmt-isolated."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if goal_id is not None:
+            clauses.append("s.goal_id = ?")
+            params.append(goal_id)
+        if trustworthy_only:
+            clauses.append("s.completeness = ? AND i.mgmt_isolation_ok = 1")
+            params.append(SnapshotCompleteness.COMPLETE.value)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self.connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT s.id FROM snapshots AS s
+                JOIN snapshot_index AS i ON i.snapshot_id = s.id
+                {where_sql} ORDER BY s.completed_at DESC, s.rowid DESC LIMIT 1
+                """,
+                params,
+            ).fetchone()
+        return str(row["id"]) if row is not None else None
+
+    def get_operations_record(self, snapshot_id: str) -> OperationsRecord | None:
+        """Operation statuses stored with a report, or None when there is no report."""
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT s.id, s.completed_at, i.ops_json, i.facts_fingerprint
+                FROM snapshots AS s JOIN snapshot_index AS i ON i.snapshot_id = s.id
+                WHERE s.id = ? AND i.ops_json IS NOT NULL
+                """,
+                (snapshot_id,),
+            ).fetchone()
+        return _row_to_operations_record(row) if row is not None else None
+
+    def find_operations_before_fix(self, *, inventory_version: str) -> OperationsRecord | None:
+        """Newest complete snapshot that still had confirmed paths and really ran operations."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.id, s.completed_at, i.ops_json, i.facts_fingerprint
+                FROM snapshots AS s JOIN snapshot_index AS i ON i.snapshot_id = s.id
+                WHERE s.completeness = ? AND i.mgmt_isolation_ok = 1
+                    AND i.inventory_version = ? AND i.found_confirmed_count > 0
+                    AND i.ops_json IS NOT NULL
+                ORDER BY s.completed_at DESC, s.rowid DESC LIMIT 20
+                """,
+                (SnapshotCompleteness.COMPLETE.value, inventory_version),
+            ).fetchall()
+        for row in rows:
+            record = _row_to_operations_record(row)
+            if record.statuses and OperationStatus.NOT_RUN not in record.statuses.values():
+                return record
+        return None
 
     def get_snapshot(self, snapshot_id: str) -> Snapshot | None:
         """Fetch an immutable snapshot by ID."""
@@ -626,6 +845,17 @@ class Database:
                 raise ImmutableRecordError(
                     f"Report for snapshot '{report.snapshot_id}' already exists"
                 ) from exc
+            ops = [
+                {"operation_id": op.operation_id, "status": op.status.value}
+                for op in report.working_operations
+            ]
+            conn.execute(
+                """
+                UPDATE snapshot_index SET found_confirmed_count = ?, ops_json = ?
+                WHERE snapshot_id = ?
+                """,
+                (report.summary.found_confirmed_count, json.dumps(ops), report.snapshot_id),
+            )
         return report
 
     def get_report(self, snapshot_id: str) -> Report | None:
@@ -751,6 +981,29 @@ class Database:
             rows = conn.execute(query, params).fetchall()
             return [CheckRun.model_validate_json(row["payload_json"]) for row in rows]
 
+    def fail_unfinished_checks(self, reason: str, *, now: datetime | None = None) -> list[str]:
+        """Mark checks left pending/running by a previous process as failed with a reason."""
+        ts_now = _ensure_utc(now) if now is not None else utc_now()
+        failed: list[str] = []
+        with self.transaction():
+            for status in (CheckStatus.PENDING, CheckStatus.RUNNING):
+                while batch := self.list_checks(status=status, limit=100):
+                    for check in batch:
+                        elapsed = (ts_now - check.started_at).total_seconds()
+                        self.update_check(
+                            check.model_copy(
+                                update={
+                                    "status": CheckStatus.FAILED,
+                                    "completed_at": ts_now,
+                                    "duration_ms": max(0, int(elapsed * 1000)),
+                                    "waiting_for_nodes": [],
+                                    "errors": [*check.errors, reason],
+                                }
+                            )
+                        )
+                        failed.append(check.id)
+        return failed
+
     # ------------------------------------------------------------------
     # Jury live rounds with server monotonic clock persistence
     # ------------------------------------------------------------------
@@ -760,8 +1013,9 @@ class Database:
         jury_round: JuryRound,
         *,
         started_monotonic_ns: int | None = None,
+        clock_id: str | None = None,
     ) -> JuryRound:
-        """Persist a newly started jury round with its server monotonic timestamp."""
+        """Persist a new jury round with its monotonic start and the ID of that clock."""
         monotonic_ns = (
             started_monotonic_ns if started_monotonic_ns is not None else time.monotonic_ns()
         )
@@ -777,9 +1031,9 @@ class Database:
                     INSERT INTO rounds (
                         id, baseline_snapshot_id, goal_id, status, started_at,
                         started_monotonic_ns, detected_snapshot_id, shown_at,
-                        duration_ms, within_limit, payload_json
+                        duration_ms, within_limit, payload_json, clock_id
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         jury_round.id,
@@ -793,6 +1047,7 @@ class Database:
                         jury_round.duration_ms,
                         within_limit_int,
                         payload_json,
+                        clock_id,
                     ),
                 )
             except sqlite3.IntegrityError as exc:
@@ -846,6 +1101,14 @@ class Database:
                 (round_id,),
             ).fetchone()
             return int(row["started_monotonic_ns"]) if row is not None else None
+
+    def get_round_clock_id(self, round_id: str) -> str | None:
+        """Return the identity of the monotonic clock the round was started on."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT clock_id FROM rounds WHERE id = ?", (round_id,)
+            ).fetchone()
+            return row["clock_id"] if row is not None else None
 
     def get_active_round(self, *, goal_id: str | None = None) -> JuryRound | None:
         """Return the latest active round (running or awaiting_render) for F5 recovery."""

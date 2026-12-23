@@ -6,11 +6,13 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Literal
 
+from backend.api.attention import build_attention_items
+from backend.api.operations_history import judge_operations
 from backend.contracts import (
+    ActionCostItem,
     AttackPath,
     CatalogConfig,
     ComparisonResult,
-    ConditionItem,
     Fact,
     FactSource,
     GraphEdge,
@@ -31,7 +33,8 @@ from backend.contracts import (
     WeightsConfig,
 )
 from backend.model import evaluate_model
-from backend.plans import solve_remediation_plan
+from backend.plans import derive_measures, solve_remediation_plan
+from backend.snapshots import OperationsRecord, facts_fingerprint
 
 
 def _plural_ru(n: int, one: str, few: str, many: str) -> str:
@@ -60,31 +63,20 @@ def _merge_source_kind(
     return "mixed"
 
 
-def _infer_edge_network(
-    from_node_id: str,
-    to_node_id: str,
-    cond: ConditionItem | None,
-    inventory: InventoryConfig,
-) -> str:
-    if from_node_id == to_node_id:
+def _edge_network(action: ActionCostItem, inventory: InventoryConfig) -> str:
+    """Network of a step: the model names it, older stored reports need a guess."""
+    if action.from_node == action.to_node:
         return "local"
-
-    model_nets = [net.id for net in inventory.networks if net.included_in_model]
-    if cond is not None:
-        texts = [cond.label, *(c.label for c in cond.children)]
-        for net_id in model_nets:
-            if any(f"сети {net_id}" in txt or f"сеть {net_id}" in txt for txt in texts):
-                return net_id
-
+    if action.network is not None:
+        return action.network
     node_map = inventory.node_map()
-    src = node_map.get(from_node_id)
-    dst = node_map.get(to_node_id)
+    model_nets = {net.id for net in inventory.networks if net.included_in_model}
+    src, dst = node_map.get(action.from_node), node_map.get(action.to_node)
     if src is not None and dst is not None:
-        model_net_set = set(model_nets)
-        shared = [n for n in src.app_networks if n in dst.app_networks and n in model_net_set]
-        if shared:
-            return shared[0]
-    return model_nets[0] if model_nets else "user"
+        for net_id in src.app_networks:
+            if net_id in dst.app_networks and net_id in model_nets:
+                return net_id
+    return "unknown"
 
 
 def _build_graph(
@@ -118,7 +110,7 @@ def _build_graph(
             if cond is None and idx < len(path.required_conditions):
                 cond = path.required_conditions[idx]
 
-            network = _infer_edge_network(action.from_node, action.to_node, cond, inventory)
+            network = _edge_network(action, inventory)
             is_joint = bool(
                 cond is not None and cond.kind == "and_group" and len(cond.children) > 1
             )
@@ -185,7 +177,7 @@ def _compute_summary(
     working_operations: Sequence[OperationCheckResult],
     *,
     last_complete_snapshot: Snapshot | None = None,
-    baseline_ops_failed: bool | Sequence[str] = False,
+    unproven_operations: Sequence[str] = (),
 ) -> ReportSummary:
     target_label = "базы" if snapshot.target_node == "db" else snapshot.target_node
     blocked_reasons: list[str] = []
@@ -209,14 +201,7 @@ def _compute_summary(
     checked_op_ids = {op.operation_id for op in working_operations}
     missing_op_ids = sorted(expected_op_ids - checked_op_ids)
 
-    if isinstance(baseline_ops_failed, bool):
-        explicit_baseline_failed: list[str] = (
-            ["baseline_operation_failed"] if baseline_ops_failed else []
-        )
-    else:
-        explicit_baseline_failed = list(baseline_ops_failed)
-
-    has_ops_failure = bool(failed_ops or baseline_failed_ops or explicit_baseline_failed)
+    op_names = {op.id: op.name for op in inventory.working_operations}
 
     if not snapshot.mgmt_isolation_ok:
         verdict = OverallVerdict.MGMT_ISOLATION_VIOLATED
@@ -257,22 +242,17 @@ def _compute_summary(
         verdict_text = f"Проверка неполная: {subheadline}"
 
     elif eval_res.found_confirmed_count == 0 and eval_res.found_conditional_count == 0:
-        if has_ops_failure:
+        if failed_ops:
             verdict = OverallVerdict.PLAN_REJECTED_OPS_FAILED
             green_allowed = False
-            bad_ops = failed_ops or baseline_failed_ops
-            for op in bad_ops:
+            for op in failed_ops:
                 err_part = f": {op.error}" if op.error else ""
                 blocked_reasons.append(f"Рабочая операция {op.operation_id} не пройдена{err_part}")
-            for op_id in explicit_baseline_failed:
-                blocked_reasons.append(
-                    f"Не восстановлен исходный сбой базовой рабочей операции ({op_id})"
-                )
+            for op in baseline_failed_ops:
+                blocked_reasons.append(f"Операция «{op.name}» не работала ещё до исправлений")
 
-            failed_names = ", ".join(
-                [op.operation_id for op in bad_ops] + explicit_baseline_failed
-            )
-            hints = [op.recovery_hint for op in bad_ops if op.recovery_hint]
+            failed_names = ", ".join(op.operation_id for op in failed_ops)
+            hints = [op.recovery_hint for op in failed_ops if op.recovery_hint]
             headline = "План не принят: нарушена обязательная рабочая операция"
             subheadline = (
                 f"Не пройдены операции: {failed_names}. "
@@ -281,6 +261,33 @@ def _compute_summary(
             verdict_text = (
                 "План не принят: пути исчезли, но обязательная рабочая операция "
                 "не проходит проверку"
+            )
+        elif baseline_failed_ops:
+            verdict = OverallVerdict.BASELINE_OPS_FAILED
+            green_allowed = False
+            names = ", ".join(f"«{op.name}»" for op in baseline_failed_ops)
+            hints = [op.recovery_hint for op in baseline_failed_ops if op.recovery_hint]
+            blocked_reasons.append(f"Исходный сбой не устранён: {names}")
+            headline = "Путей не найдено, но сервис не работал ещё до исправлений"
+            subheadline = f"Не проходит: {names}. " + (hints[0] if hints else "")
+            verdict_text = (
+                f"Исходный сбой: {names}. Проверка не проходила ещё до исправлений, они его не "
+                "вызывали. Пока сбой не устранён, нельзя подтвердить, что правки сохранили "
+                "рабочий доступ"
+            )
+        elif unproven_operations:
+            verdict = OverallVerdict.BASELINE_OPS_FAILED
+            green_allowed = False
+            names = ", ".join(f"«{op_names.get(i, i)}»" for i in unproven_operations)
+            blocked_reasons.append(f"Нет исправной исходной проверки для сравнения: {names}")
+            headline = "Путей не найдено, но сравнить работу сервисов не с чем"
+            subheadline = (
+                f"До исправлений был сбой: {names}. Верните исходное состояние, "
+                "убедитесь, что обе операции проходят, и примените правки ещё раз"
+            )
+            verdict_text = (
+                f"Путей не найдено, операции сейчас проходят. Но до исправлений был сбой: "
+                f"{names}. Поэтому не подтверждено, что правки сохранили рабочий доступ"
             )
         elif not working_operations or not_run_ops or missing_op_ids:
             verdict = OverallVerdict.INCOMPLETE_CHECK
@@ -334,6 +341,10 @@ def _compute_summary(
 
         for op in failed_ops:
             blocked_reasons.append(f"Рабочая операция {op.operation_id} не пройдена")
+        for op in baseline_failed_ops:
+            blocked_reasons.append(
+                f"Исходный сбой: операция «{op.name}» не работает ещё до исправлений"
+            )
 
         if (
             plan.optimality_status
@@ -349,6 +360,8 @@ def _compute_summary(
             subheadline = "Допустимого плана без нарушения рабочих сервисов не найдено"
         elif plan.optimality_status == PlanOptimalityStatus.SEARCH_INCOMPLETE:
             subheadline = "Поиск плана не завершён — превышен лимит расчёта"
+        elif plan.optimality_status == PlanOptimalityStatus.DATA_INCOMPLETE:
+            subheadline = "Для плана не хватает данных, нужна полная проверка"
         else:
             subheadline = "Требуется применение и проверка защитных мер"
 
@@ -380,9 +393,13 @@ def build_report(
     working_operations: Sequence[OperationCheckResult],
     *,
     last_complete_snapshot: Snapshot | None = None,
-    baseline_ops_failed: bool | Sequence[str] = False,
+    before_fix: OperationsRecord | None = None,
 ) -> Report:
-    """Evaluate model, solve remediation plan, construct graph, and return full Report."""
+    """Evaluate model, solve remediation plan, construct graph, and return full Report.
+
+    `before_fix` is the operations record of the last snapshot with paths (see
+    `judge_operations`), used to tell an initial fault from a fault caused by fixes.
+    """
     eval_res = evaluate_model(
         inventory=inventory,
         weights=weights,
@@ -391,6 +408,13 @@ def build_report(
         completeness=snapshot.completeness,
         mgmt_isolation_ok=snapshot.mgmt_isolation_ok,
     )
+    judged_operations, unproven_operations = judge_operations(
+        working_operations,
+        before_fix,
+        has_paths=eval_res.found_confirmed_count > 0,
+        facts_fingerprint=facts_fingerprint(snapshot.facts),
+    )
+    derived = derive_measures(inventory, catalog, snapshot.facts)
     recommended_plan = solve_remediation_plan(
         inventory=inventory,
         weights=weights,
@@ -398,6 +422,7 @@ def build_report(
         snapshot=snapshot,
         goal_id=snapshot.goal_id,
         baseline_eval=eval_res,
+        extra_measures=derived,
     )
     graph = _build_graph(inventory, snapshot, eval_res.confirmed_paths)
     summary = _compute_summary(
@@ -405,9 +430,9 @@ def build_report(
         snapshot=snapshot,
         eval_res=eval_res,
         plan=recommended_plan,
-        working_operations=working_operations,
+        working_operations=judged_operations,
         last_complete_snapshot=last_complete_snapshot,
-        baseline_ops_failed=baseline_ops_failed,
+        unproven_operations=unproven_operations,
     )
     return Report(
         snapshot_id=snapshot.id,
@@ -416,8 +441,9 @@ def build_report(
         confirmed_paths=eval_res.confirmed_paths,
         conditional_paths=eval_res.conditional_paths,
         recommended_plan=recommended_plan,
-        catalog_measures=list(catalog.measures),
-        working_operations=list(working_operations),
+        catalog_measures=[*catalog.measures, *derived],
+        working_operations=judged_operations,
+        attention_items=build_attention_items(inventory, snapshot),
         graph=graph,
     )
 
@@ -462,6 +488,37 @@ def _describe_manual_fact_changes(
         )
 
     return changes
+
+
+def _comparison_verdict(
+    before_report: Report, after_report: Report
+) -> tuple[OverallVerdict, str]:
+    """Green in a comparison also needs working operations in its own "before" snapshot."""
+    summary = after_report.summary
+    if not summary.green_allowed:
+        return summary.verdict, summary.verdict_text
+    before_ops = {op.operation_id: op for op in before_report.working_operations}
+    failed: list[str] = []
+    not_run: list[str] = []
+    for op in after_report.working_operations:
+        before = before_ops.get(op.operation_id)
+        if before is None or before.status == OperationStatus.NOT_RUN:
+            not_run.append(f"«{op.name}»")
+        elif before.status != OperationStatus.PASSED:
+            failed.append(f"«{op.name}»")
+    if failed:
+        return (
+            OverallVerdict.BASELINE_OPS_FAILED,
+            f"Путей не найдено, но в снимке «до» был сбой: {', '.join(failed)}. "
+            "Эта пара снимков не подтверждает, что правки сохранили рабочий доступ",
+        )
+    if not_run:
+        return (
+            OverallVerdict.INCOMPLETE_CHECK,
+            f"Путей не найдено, но в снимке «до» нет проверки: {', '.join(not_run)}. "
+            "Сравните со снимком, где рабочие операции проверены",
+        )
+    return summary.verdict, summary.verdict_text
 
 
 def compare_reports(
@@ -513,6 +570,25 @@ def compare_reports(
             f"{before_snap.rules_version} ≠ {after_snap.rules_version}"
         )
 
+    for label, snap, report in (
+        ("до", before_snap, before_report),
+        ("после", after_snap, after_report),
+    ):
+        if snap.completeness != SnapshotCompleteness.COMPLETE:
+            reasons = "; ".join(snap.missing_reasons[:3])
+            refusal_reasons.append(
+                f"Снимок «{label}» неполный: отсутствие пути в нём ничего не доказывает"
+                + (f" ({reasons})" if reasons else "")
+            )
+        elif not snap.mgmt_isolation_ok:
+            refusal_reasons.append(
+                f"В снимке «{label}» нарушена изоляция служебной сети: выводы по нему недоступны"
+            )
+        elif report.summary.truncated or report.summary.count_lower_bound_only:
+            refusal_reasons.append(
+                f"В снимке «{label}» список путей неполный: превышен лимит расчёта"
+            )
+
     weights_changed = before_snap.weights_version != after_snap.weights_version
     manual_changes = _describe_manual_fact_changes(before_snap, after_snap)
 
@@ -547,8 +623,15 @@ def compare_reports(
     after_by_id = {p.id: p for p in after_report.confirmed_paths}
 
     added_paths = [after_by_id[pid] for pid in sorted(after_by_id.keys() - before_by_id.keys())]
-    removed_paths = [before_by_id[pid] for pid in sorted(before_by_id.keys() - after_by_id.keys())]
-    persisted_paths = [after_by_id[pid] for pid in sorted(before_by_id.keys() & after_by_id.keys())]
+    # A path that only lost a confirmation did not disappear: it stays, now as conditional.
+    still_possible = {p.id: p for p in after_report.conditional_paths} | after_by_id
+    removed_paths = [
+        before_by_id[pid] for pid in sorted(before_by_id.keys() - still_possible.keys())
+    ]
+    persisted_paths = [
+        still_possible[pid] for pid in sorted(before_by_id.keys() & still_possible.keys())
+    ]
+    verdict, verdict_text = _comparison_verdict(before_report, after_report)
 
     if weights_changed:
         manual_changes.append(
@@ -574,8 +657,8 @@ def compare_reports(
         manual_fact_changes=manual_changes,
         before_operations=list(before_report.working_operations),
         after_operations=list(after_report.working_operations),
-        verdict=after_report.summary.verdict,
-        verdict_text=after_report.summary.verdict_text,
+        verdict=verdict,
+        verdict_text=verdict_text,
     )
 
 
