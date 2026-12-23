@@ -699,7 +699,7 @@ def test_init_env_creates_and_only_completes(tmp_path: Path) -> None:
     assert second["CUSTOM"] == "1"
     assert second["OPERATOR_CODE"] == "keep-me"
     assert re.fullmatch(r"[0-9a-f]{48}", second["AGENT_TOKEN_WS"])
-    assert len(second) == 8
+    assert len(second) == 9
 
 
 @pytest.fixture
