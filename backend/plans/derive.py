@@ -230,9 +230,10 @@ def derive_measures(
     for measure in catalog.measures:
         if measure.breaks_operations or measure.breaks_observability:
             continue
-        after = build_attack_graph(
-            build_index(inventory, apply_measures_to_facts(facts, [measure]))
-        )
+        changed = apply_measures_to_facts(facts, [measure])
+        if broken_operations(inventory, facts, changed):
+            continue  # the catalog did not declare this damage, and the planner rejects it too
+        after = build_attack_graph(build_index(inventory, changed))
         left = {e.mech for e in after.edges}
         covered |= {e.mech for e in graph.edges} - left
 

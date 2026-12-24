@@ -1168,8 +1168,7 @@ def test_one_credential_on_two_nodes_can_be_closed() -> None:
     assert plan.optimality_status == PlanOptimalityStatus.MINIMAL_PROVEN
 
 
-@pytest.mark.xfail(strict=True, reason="derive_measures checks declared damage only")
-def test_defect_harmful_catalog_measure_hides_the_derived_one() -> None:
+def test_harmful_catalog_measure_hides_the_derived_one() -> None:
     """The catalog measure also cuts web -> app:8000 and does not say so: it covers nothing."""
     stand = lab()
     stand.trusts, stand.groups, stand.sims = stand.trusts[:1], [], []
