@@ -260,7 +260,8 @@ class Oracle:
 
     def group_admin(self, g: Group, node: str) -> bool:
         info = self.s.accounts.get(node, {}).get(g.user or "")
-        return g.admin or (info is not None and info[0] and node not in self.s.silent_accounts)
+        declared = g.admin and (not g.user or g.target in (None, node))
+        return declared or (info is not None and info[0] and node not in self.s.silent_accounts)
 
     def use_password(self, g: Group, node: str, a: str) -> Truth:
         ways: list[Truth] = []
@@ -790,9 +791,6 @@ def found_sets(res: ModelEvaluationResult) -> tuple[set[frozenset[Weak]], set[fr
 
 def without_known_gaps(stand: Stand) -> Stand:
     """Keep the big comparison free of the defects that have their own tests below."""
-    for group in stand.groups:
-        if group.user:
-            group.target = None
     for cred in stand.creds:
         if any(not d.known for d in stand.ssh.get(cred.target, ())):
             cred.kind = "unspecified"
@@ -836,6 +834,7 @@ def lab() -> Stand:
         groups=[Group("grp-ops-01", ("dev", "bak"), "ops", "bak")],
         creds=[
             Cred("cred-app-db-rw", "app", "db", "db", 5432),
+            Cred("cred-bak-db-dump", "bak", "db", "db", 5432),
             Cred("cred-web-app-ssh", "web", "app", "ssh", 22, "ssh_key"),
         ],
         sims=[Sim("SIM-WEB-01", "web", 8080, "http", "user")],
@@ -952,7 +951,7 @@ def test_every_path_is_found_and_nothing_else(part: int) -> None:
 @pytest.mark.parametrize("make", [lab, repaired_lab])
 def test_every_weakness_on_every_pair_of_nodes(make: Callable[[], Stand]) -> None:
     """The jury may add any weakness anywhere: the answer must match and the plan must close it."""
-    assert len(Oracle(lab()).minimal(admin=False)) == 3
+    assert len(Oracle(lab()).minimal(admin=False)) == 4
     assert not Oracle(repaired_lab()).answer(admin=False)[0]
     new_paths = 0
     for change in JURY:
@@ -962,10 +961,6 @@ def test_every_weakness_on_every_pair_of_nodes(make: Callable[[], Stand]) -> Non
             oracle = Oracle(stand)
             sure, maybe = oracle.answer(admin=False)
             facts = render(stand)
-            # A group with a user works one way in the engine: a known defect, tested below.
-            reverse = {("pwd", "dev", "ops", "grp-ops-01"), ("pwd", source, "ops", "jury")}
-            sure = {m for m in sure if not m & reverse}
-            maybe = {m for m in maybe if not m & reverse}
             assert found_sets(evaluate(stand, facts=facts)) == (sure, maybe), (change, node, source)
             new_paths += bool(sure)
             if source != "ws":
@@ -1148,8 +1143,7 @@ def test_plan_is_closing_and_smallest_against_brute_force() -> None:
 # red as soon as the defect is fixed: then delete the marker.
 
 
-@pytest.mark.xfail(strict=True, reason="edges._password_edges: only target_node_id is a target")
-def test_defect_same_password_works_in_both_directions() -> None:
+def test_same_password_works_in_both_directions() -> None:
     """A false «0 paths»: the operator names the same two nodes in the other order."""
     counts = []
     for source, target in (("ws", "app"), ("app", "ws")):
