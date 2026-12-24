@@ -3,9 +3,10 @@ import { useEffect, useMemo, useState } from "react";
 import { api, ApiError, describeError } from "../api/client";
 import type { AttackPath, Fact, RemediationMeasureSpec, RemediationPlan, Report } from "../api/types";
 import { ActionJournal, RunMeasuresDialog } from "../components/Actions";
-import { PathSteps } from "../components/PathSteps";
-import { StandDiagram } from "../components/StandDiagram";
+import { Dock } from "../components/Dock";
+import { PathList } from "../components/PathList";
 import { Command, Empty, Notice, Tag, ToneIcon } from "../components/ui";
+import { Verdict } from "../components/Verdict";
 import type { ViewId } from "../App";
 import type { ActionsStore } from "../hooks/useActions";
 import type { LabStore } from "../hooks/useLab";
@@ -23,6 +24,7 @@ import {
   pathTitleInline,
   rejectedMeasures,
 } from "../lib/words";
+import { OnStage } from "../scene/stage";
 
 interface PlanViewProps {
   store: LabStore;
@@ -38,7 +40,11 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
   const recommendedKey = recommended.join("|");
   const [toRun, setToRun] = useState<RemediationMeasureSpec[] | null>(null);
   const [chosen, setChosen] = useState<string[] | null>(null);
-  useEffect(() => setChosen(null), [report?.snapshot_id, recommendedKey]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  useEffect(() => {
+    setChosen(null);
+    setSelectedId(null);
+  }, [report?.snapshot_id, recommendedKey]);
 
   const effects = useSoloEffects(report?.snapshot_id ?? null, recommended);
   const preview = usePreview(chosen ? (report?.snapshot_id ?? null) : null, chosen ?? []);
@@ -55,50 +61,80 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
   const runnable = runnableMeasures(plan?.measures ?? []);
   const manualCount = (plan?.measures.length ?? 0) - runnable.length;
   const canRun = actions.enabled && canOperate && !plan?.stale;
-  const toggle = (id: string) =>
+  const toggle = (id: string) => {
+    setSelectedId(null);
     setChosen(current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
+  };
+
+  // На сцене то же, что в расчёте: щиты выбранных правок и пути, которые при них останутся.
+  const known = report.confirmed_paths;
+  const residual = !chosen
+    ? current.length > 0
+      ? []
+      : known
+    : chosen.length === 0
+      ? known
+      : (preview.data?.residual_paths ?? []);
+  const surfaced = new Set(preview.data?.forecast.newly_introduced_path_ids ?? []);
+  const residualIds = new Set(residual.map((p) => p.id));
+  const numberOf = (path: AttackPath) =>
+    numbers.get(path.id) ?? known.length + 1 + residual.filter((p) => !numbers.has(p.id)).indexOf(path);
+  const shields = current.flatMap((id) => {
+    const measure = measuresById(report).get(id);
+    return measure ? [{ id, node: measure.target_node }] : [];
+  });
+  const count = plan?.measures.length ?? 0;
 
   return (
     <div className="screen">
-      <header className="screen-head">
-        <h1>План исправлений</h1>
-        <p>
-          Без вашего решения ничего не выполняется. После правок стенд проверится заново.
-        </p>
-      </header>
+      <Verdict
+        tone={count > 0 ? "accent" : known.length === 0 ? "ok" : "danger"}
+        eyebrow="План исправлений"
+        headline={
+          count > 0
+            ? `Базу ${plural(count, "закроет", "закроют", "закроют")} ${countOf(count, "правка", "правки", "правок")}`
+            : known.length === 0
+              ? "Исправлять нечего"
+              : "Безопасного плана нет"
+        }
+        detail={
+          count > 0
+            ? "Без вашего решения ничего не выполняется. После правок стенд проверится заново."
+            : undefined
+        }
+      >
+        {actions.enabled && runnable.length > 0 && (
+          <div className="run-bar">
+            {canOperate ? (
+              <button
+                type="button"
+                className="btn btn-light btn-big btn-wide"
+                disabled={!canRun || actions.busy}
+                onClick={() => setToRun(runnable)}
+              >
+                {actions.busy ? (
+                  <RefreshCw size={20} className="spin" aria-hidden="true" />
+                ) : (
+                  <Play size={20} aria-hidden="true" />
+                )}
+                Выполнить план на стенде
+              </button>
+            ) : (
+              <p>Выполнить план кнопкой может оператор: роль меняется справа вверху.</p>
+            )}
+            {canOperate && manualCount > 0 && (
+              <p>
+                {`Кнопка выполнит ${countOf(runnable.length, "правку", "правки", "правок")}, остальное делается вручную.`}
+              </p>
+            )}
+          </div>
+        )}
+      </Verdict>
 
       {actions.running && (
         <Notice tone="accent" title={`Выполняется: ${actions.running.title}`} live="status">
           Узлы: {actions.running.node_ids.join(", ")}.
         </Notice>
-      )}
-      {actions.enabled && runnable.length > 0 && (
-        <div className="run-bar">
-          {canOperate ? (
-            <button
-              type="button"
-              className="btn btn-primary btn-big"
-              disabled={!canRun || actions.busy}
-              onClick={() => setToRun(runnable)}
-            >
-              {actions.busy ? (
-                <RefreshCw size={20} className="spin" aria-hidden="true" />
-              ) : (
-                <Play size={20} aria-hidden="true" />
-              )}
-              Выполнить план на стенде
-            </button>
-          ) : (
-            <p className="muted">Выполнить план кнопкой может оператор: роль меняется справа вверху.</p>
-          )}
-          {canOperate && (
-            <p className="muted">
-              {manualCount > 0
-                ? `Кнопка выполнит ${countOf(runnable.length, "правку", "правки", "правок")}, остальное делается вручную.`
-                : "Перед запуском покажем точные команды."}
-            </p>
-          )}
-        </div>
       )}
 
       {plan?.stale && (
@@ -107,7 +143,6 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
         </Notice>
       )}
 
-      <div className="plan-grid">
         <section aria-label="Рекомендованные правки">
           {plan && plan.measures.length > 0 ? (
             <ol className="measures">
@@ -153,29 +188,6 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
           )}
         </section>
 
-        <div className="stack">
-          {plan && report.confirmed_paths.length > 0 && <Proof plan={plan} report={report} store={store} />}
-
-          {rejected.length > 0 && (
-            <section className="panel">
-              <h2>Рассмотрели и отклонили</h2>
-              <ul className="rejected">
-                {rejected.map(({ measure, why }) => (
-                  <li key={measure.id}>
-                    <Ban size={18} className="tone-icon-danger" aria-hidden="true" />
-                    <div>
-                      <strong>{measureTitle(measure)}</strong>
-                      <span>Нельзя: {why}.</span>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-        </div>
-      </div>
-
-      <ActionJournal actions={actions} canOperate={canOperate} />
       {toRun && (
         <RunMeasuresDialog
           measures={toRun}
@@ -237,12 +249,55 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
                   data={preview.data}
                   loading={preview.loading}
                   store={store}
-                  numbers={numbers}
+                  numberOf={numberOf}
+                  selectedId={selectedId}
+                  onSelect={setSelectedId}
                 />
               )}
             </div>
           </div>
         </section>
+      )}
+      {plan && report.confirmed_paths.length > 0 && <Proof plan={plan} report={report} store={store} />}
+
+      {rejected.length > 0 && (
+        <section className="panel">
+          <h2>Рассмотрели и отклонили</h2>
+          <ul className="rejected">
+            {rejected.map(({ measure, why }) => (
+              <li key={measure.id}>
+                <Ban size={18} className="tone-icon-danger" aria-hidden="true" />
+                <div>
+                  <strong>{measureTitle(measure)}</strong>
+                  <span>Нельзя: {why}.</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <ActionJournal actions={actions} canOperate={canOperate} />
+
+      <OnStage
+        paths={residual}
+        selectedId={selectedId}
+        coverage={lab.live?.node_coverage ?? report.snapshot.node_coverage}
+        mode={residual.length > 0 ? "open" : known.length === 0 ? "closed" : "idle"}
+        cut={known.filter((p) => !residualIds.has(p.id))}
+        shields={shields}
+        freshIds={[...surfaced]}
+        numberOf={numberOf}
+        onSelect={setSelectedId}
+      />
+      {known.length > 0 && !(chosen && preview.loading) && (
+        <Dock>
+          <p className="caption">
+            <small>{chosen ? "Расчёт для вашего набора" : "Расчёт, на стенде пока ничего не менялось"}</small>
+            {residual.length === 0
+              ? "Путей до базы не останется"
+              : `Останется ${countOf(preview.data?.forecast.predicted_confirmed_count ?? residual.length, "путь", "пути", "путей")}`}
+          </p>
+        </Dock>
       )}
     </div>
   );
@@ -252,11 +307,13 @@ interface WhatIfProps {
   data: NonNullable<ReturnType<typeof usePreview>["data"]>;
   loading: boolean;
   store: LabStore;
-  numbers: Map<string, number>;
+  numberOf: (path: AttackPath) => number;
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
 }
 
-function WhatIf({ data, loading, store, numbers }: WhatIfProps) {
-  const { lab, names, report } = store;
+function WhatIf({ data, loading, store, numberOf, selectedId, onSelect }: WhatIfProps) {
+  const { lab, names } = store;
   const { forecast } = data;
   const residual = data.residual_paths ?? [];
   const surfaced = new Set(forecast.newly_introduced_path_ids);
@@ -266,8 +323,7 @@ function WhatIf({ data, loading, store, numbers }: WhatIfProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [data]
   );
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selected: AttackPath | null = ordered.find((p) => p.id === selectedId) ?? ordered[0] ?? null;
+  const selected: AttackPath | null = ordered[0] ?? null;
   const left = forecast.predicted_confirmed_count;
   const hidden = forecast.newly_introduced_path_ids.length;
   const refusals = [
@@ -290,39 +346,22 @@ function WhatIf({ data, loading, store, numbers }: WhatIfProps) {
           `Из них ${countOf(hidden, "обход", "обхода", "обходов")} раньше не было видно за более коротким путём: правки ${plural(hidden, "его", "их", "их")} не создали, а сделали заметными.`}
         {refusals.length > 0 && ` Так делать нельзя: ${refusals.join("; ")}.`}
       </Notice>
-      {selected && lab && (
-        <div className="whatif-path">
-          {ordered.length > 1 && (
-            <div className="path-tabs" role="group" aria-label="Оставшиеся пути">
-              {ordered.map((path, i) => (
-                <button
-                  key={path.id}
-                  type="button"
-                  className="path-tab"
-                  aria-pressed={path.id === selected.id}
-                  onClick={() => setSelectedId(path.id)}
-                >
-                  {surfaced.has(path.id) ? `Обход ${i + 1}` : `Путь ${numbers.get(path.id) ?? i + 1}`}
-                  <small>{surfaced.has(path.id) ? "был скрыт" : "был и раньше"}</small>
-                </button>
-              ))}
-            </div>
-          )}
-          <StandDiagram
-            lab={lab}
-            names={names}
+      {selected && (
+        <>
+          <PathList
             paths={ordered}
-            selected={selected}
-            coverage={lab.live?.node_coverage ?? report?.snapshot.node_coverage ?? []}
-            minHeight={300}
+            names={names}
+            selectedId={selectedId}
+            onSelect={onSelect}
+            numberOf={numberOf}
+            badge={(path) => surfaced.has(path.id) && <Tag tone="danger">был скрыт</Tag>}
           />
-          <PathSteps path={selected} names={names} />
           {left > ordered.length && (
             <p className="muted">
               Показано {ordered.length} из {left}.
             </p>
           )}
-        </div>
+        </>
       )}
     </div>
   );
@@ -551,12 +590,6 @@ function MeasureCard({
             </span>
           </p>
         </div>
-        {onRun && (
-          <button type="button" className="btn" disabled={busy} onClick={onRun}>
-            <Play size={17} aria-hidden="true" />
-            Только эту правку
-          </button>
-        )}
       </header>
       {measure.needs_owner_approval && (
         <Notice tone="warn" title="Владелец ещё не согласовал эту меру">
@@ -576,6 +609,12 @@ function MeasureCard({
       <details>
         <summary>{byButton ? "Команда, риски и откат" : "Риски и откат"}</summary>
         <p>{measure.description}</p>
+        {onRun && (
+          <button type="button" className="btn" disabled={busy} onClick={onRun}>
+            <Play size={17} aria-hidden="true" />
+            Только эту правку
+          </button>
+        )}
         {byButton && <Instruction label={measureTitle(measure)} text={measure.command_template} />}
         <dl className="measure-facts">
           <div>

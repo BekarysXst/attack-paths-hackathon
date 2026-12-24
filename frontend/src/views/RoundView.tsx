@@ -3,10 +3,10 @@ import { ReactNode, useState } from "react";
 import type { AttackPath, JuryRound, Report } from "../api/types";
 import { WeaknessPanel } from "../components/Actions";
 import { AttentionList } from "../components/AttentionList";
-import { PathSteps } from "../components/PathSteps";
+import { PathList } from "../components/PathList";
 import { RoundClock } from "../components/RoundTimer";
-import { StandDiagram } from "../components/StandDiagram";
-import { Dialog, Empty, Notice, SourceTag, Tone, ToneIcon } from "../components/ui";
+import { Verdict } from "../components/Verdict";
+import { Dialog, Empty, Notice, SourceTag, Tone } from "../components/ui";
 import type { ActionsStore } from "../hooks/useActions";
 import { useRoundForecast } from "../hooks/useForesight";
 import type { LabStore } from "../hooks/useLab";
@@ -14,7 +14,8 @@ import type { RoundController } from "../hooks/useRoundController";
 import { formatRoundDuration } from "../lib/duration";
 import { countOf, formatTime, shortenIds } from "../lib/format";
 import { decideBaseline, displayablePathIds, isRoundActive } from "../lib/round";
-import { describeChanges, humanize, pathTitle, stepsCount } from "../lib/words";
+import { describeChanges, humanize } from "../lib/words";
+import { OnStage } from "../scene/stage";
 
 interface RoundViewProps {
   store: LabStore;
@@ -51,39 +52,40 @@ export function RoundView({ store, actions, controller, canOperate, onRefused }:
         />
       ) : (
         <>
-          <div className="round-grid">
-            <section className="panel round-side" aria-label="Время и изменения">
-              <RoundState round={round} />
-              <RoundClock reading={roundReading} store={store} />
-              {!active && <RoundResult round={round} />}
-              <Changes round={round} store={store} />
-              {active && canOperate && (
-                <button type="button" className="btn" onClick={() => setStopping(true)}>
-                  <Square size={16} aria-hidden="true" />
-                  Остановить раунд
-                </button>
-              )}
-              {!active && canOperate && (
-                <StartButton controller={controller} label="Начать новый раунд" />
-              )}
-            </section>
-            <section className="panel round-main" aria-label="Результат раунда">
-              {active && round.status === "running" && (
-                <AttentionList
-                  items={store.report?.attention_items ?? []}
-                  canOperate={canOperate}
-                  onConfirmed={() => void store.refresh()}
-                  onRefused={onRefused}
-                />
-              )}
-              <RoundPath
-                round={round}
-                report={controller.report}
-                store={store}
-                controls={waiting ? weaknesses : null}
-              />
-            </section>
-          </div>
+          <section
+            className={`verdict round-side verdict-${roundTone(round)}`}
+            aria-label="Время раунда"
+          >
+            <RoundState round={round} />
+            <RoundClock reading={roundReading} store={store} />
+            {!active && <RoundResult round={round} />}
+            {active && canOperate && (
+              <button type="button" className="btn btn-light btn-wide" onClick={() => setStopping(true)}>
+                <Square size={16} aria-hidden="true" />
+                Остановить раунд
+              </button>
+            )}
+            {!active && canOperate && (
+              <StartButton controller={controller} label="Начать новый раунд" />
+            )}
+          </section>
+          {active && round.status === "running" && (
+            <AttentionList
+              items={store.report?.attention_items ?? []}
+              canOperate={canOperate}
+              onConfirmed={() => void store.refresh()}
+              onRefused={onRefused}
+            />
+          )}
+          <RoundPath
+            round={round}
+            report={controller.report}
+            store={store}
+            controls={waiting ? weaknesses : null}
+          />
+          <section className="panel">
+            <Changes round={round} store={store} />
+          </section>
           {!waiting && weaknesses}
         </>
       )}
@@ -102,7 +104,7 @@ function StartButton({ controller, label }: { controller: RoundController; label
   return (
     <button
       type="button"
-      className="btn btn-primary btn-big"
+      className="btn btn-light btn-big btn-wide"
       disabled={busy}
       onClick={() => void controller.start()}
     >
@@ -131,33 +133,23 @@ function Intro({
   silent: string | null;
 }) {
   return (
-    <section className="panel intro">
-      <Flag size={40} aria-hidden="true" />
-      <h1>Жюри меняет стенд, мы находим новый путь</h1>
-      <p className="lead">
-        На поиск есть {Math.round(limitMs / 1000)} секунд. Отсчёт останавливается, только когда
-        новый путь появился на этом экране.
-      </p>
-      <ol className="intro-steps">
-        <li>
-          <span className="step-mark step-mark-plan">1</span>
-          Нажмите «Начать раунд» и подождите, пока пойдёт отсчёт.
-        </li>
-        <li>
-          <span className="step-mark step-mark-plan">2</span>
-          Жюри меняет стенд: кладёт ключ, открывает порт, заводит учётную запись. Готовые
-          изменения можно внести кнопкой.
-        </li>
-        <li>
-          <span className="step-mark step-mark-plan">3</span>
-          Изменение и новый путь появятся здесь сами, нажимать ничего не нужно.
-        </li>
-      </ol>
+    <>
+      <Verdict
+        tone="accent"
+        eyebrow={
+          <span className="with-icon">
+            <Flag size={18} aria-hidden="true" />
+            Раунд жюри
+          </span>
+        }
+        headline="Жюри меняет стенд, мы находим новый путь"
+        detail={`На поиск есть ${Math.round(limitMs / 1000)} секунд. Отсчёт остановится, только когда новый путь появится на этом экране.`}
+      >
+        <div className="intro">
       {canOperate ? (
         <>
           <StartButton controller={controller} label="Начать раунд" />
-          <p className="muted with-icon">
-            <ToneIcon tone={baselineReady ? "ok" : "warn"} />
+          <p>
             {baselineReady
               ? "Исходное состояние свежее, отсчёт пойдёт сразу."
               : silent
@@ -166,29 +158,61 @@ function Intro({
           </p>
         </>
       ) : (
-        <p className="muted">Раунд запускает оператор. Здесь вы увидите его ход.</p>
+        <p>Раунд запускает оператор. Здесь вы увидите его ход.</p>
       )}
-    </section>
+        </div>
+      </Verdict>
+      <section className="panel">
+        <h2>Как это проходит</h2>
+        <ol className="intro-steps">
+          <li>
+            <span className="step-mark step-mark-plan">1</span>
+            <span>Нажмите «Начать раунд» и подождите, пока пойдёт отсчёт.</span>
+          </li>
+          <li>
+            <span className="step-mark step-mark-plan">2</span>
+            <span>
+              Жюри меняет стенд: кладёт ключ, открывает порт, заводит учётную запись. Готовые
+              изменения можно внести кнопкой.
+            </span>
+          </li>
+          <li>
+            <span className="step-mark step-mark-plan">3</span>
+            <span>Изменение и новый путь появятся здесь сами, нажимать ничего не нужно.</span>
+          </li>
+        </ol>
+      </section>
+    </>
   );
 }
 
+function roundTone(round: JuryRound): Tone {
+  switch (round.status) {
+    case "completed_within_limit":
+      return "ok";
+    case "completed_over_limit":
+    case "cancelled":
+      return "warn";
+    case "failed":
+    case "awaiting_render":
+      return "danger";
+    default:
+      return "accent";
+  }
+}
+
 function RoundState({ round }: { round: JuryRound }) {
-  const states: Record<JuryRound["status"], { tone: Tone; text: string }> = {
-    running: {
-      tone: "accent",
-      text: (round.changes?.length ?? 0) > 0 ? "Изменение замечено" : "Ждём изменения на стенде",
-    },
-    awaiting_render: { tone: "danger", text: "Новый путь найден, выводим на экран" },
-    completed_within_limit: { tone: "ok", text: "Новый путь показан вовремя" },
-    completed_over_limit: { tone: "warn", text: "Новый путь показан, но дольше лимита" },
-    cancelled: { tone: "neutral", text: "Раунд остановлен без результата" },
-    failed: { tone: "danger", text: "Раунд сорвался" },
+  const states: Record<JuryRound["status"], string> = {
+    running: (round.changes?.length ?? 0) > 0 ? "Изменение замечено" : "Ждём изменения на стенде",
+    awaiting_render: "Новый путь найден, выводим на экран",
+    completed_within_limit: "Новый путь показан вовремя",
+    completed_over_limit: "Новый путь показан, но дольше лимита",
+    cancelled: "Раунд остановлен без результата",
+    failed: "Раунд сорвался",
   };
-  const state = states[round.status];
   return (
     <h1 className="round-state" aria-live="assertive">
-      <ToneIcon tone={state.tone} size={26} />
-      {state.text}
+      {states[round.status]}
     </h1>
   );
 }
@@ -263,61 +287,49 @@ function RoundPath({
       <>
         <NoPathYet round={round} store={store} />
         {controls}
-        <StandDiagram
-          lab={lab}
-          names={names}
+        <OnStage
           paths={[]}
-          selected={null}
+          selectedId={null}
           coverage={lab.live?.node_coverage ?? []}
-          minHeight={300}
+          mode="idle"
         />
       </>
     );
   }
 
-  const selected = paths.find((p) => p.id === selectedId) ?? paths[0];
+  const numberOf = (path: AttackPath) => paths.indexOf(path) + 1;
   return (
-    <div className="new-paths">
+    <section className="panel new-paths">
       <h2 className="new-path-title">
         {paths.length === 1
           ? "Новый путь до базы"
           : `До базы открылось ${countOf(paths.length, "новый путь", "новых пути", "новых путей")}`}
       </h2>
-      <div className="path-tabs" role="group" aria-label="Новые пути">
-        {paths.map((path, i) => (
-          <button
-            key={path.id}
-            type="button"
-            className="path-tab"
-            data-round-path-id={path.id}
-            aria-pressed={path.id === selected.id}
-            onClick={() => setSelectedId(path.id)}
-          >
-            Новый путь{paths.length > 1 && ` ${i + 1}`}
-            <small>{stepsCount(path)}</small>
-          </button>
-        ))}
-      </div>
-      <div data-round-drawing>
-        <StandDiagram
-          lab={lab}
-          names={names}
-          paths={paths}
-          selected={selected}
-          coverage={lab.live?.node_coverage ?? []}
-          minHeight={290}
-        />
-      </div>
+      <PathList
+        paths={paths}
+        names={names}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+        numberOf={numberOf}
+        rowProps={(path) => ({ "data-round-path-id": path.id })}
+      />
+      <OnStage
+        round
+        paths={paths}
+        selectedId={selectedId}
+        coverage={lab.live?.node_coverage ?? []}
+        mode="open"
+        numberOf={numberOf}
+        onSelect={setSelectedId}
+      />
       <Foreseen round={round} />
-      <h3 className="new-path-name">{pathTitle(selected, names)}</h3>
-      <PathSteps path={selected} names={names} />
       {round.detected_at && (
         <p className="muted">
           Найден сервером в {formatTime(round.detected_at)}
           {round.shown_at && `, показан на экране в ${formatTime(round.shown_at)}`}.
         </p>
       )}
-    </div>
+    </section>
   );
 }
 

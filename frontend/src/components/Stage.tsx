@@ -1,9 +1,16 @@
 import { Box, Play, Square, Waypoints, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AttackPath } from "../api/types";
 import type { LabStore } from "../hooks/useLab";
 import { buildHops } from "../lib/pathGraph";
-import { pathNodes, sceneCarries, sceneLines, sceneNodes, sceneShields } from "../lib/stageScene";
+import {
+  pathNodes,
+  sceneCarries,
+  sceneLines,
+  sceneNodes,
+  sceneShields,
+  StageInput,
+} from "../lib/stageScene";
 import { hopSentence } from "../lib/words";
 import { useFlat, useStageInput } from "../scene/stage";
 import type { PickKind, Stand } from "../scene/stand3d.js";
@@ -15,7 +22,19 @@ const WIDE = 900;
 /** Общая сцена под всеми экранами: макет стенда, карточка узла и проигрывание атаки. */
 export function Stage({ store, view, hidden }: { store: LabStore; view: string; hidden: boolean }) {
   const { lab, names } = store;
-  const input = useStageInput();
+  const requested = useStageInput();
+  const { report } = store;
+  // Экран ещё ничего не попросил (загрузка, пустой раздел): показываем стенд без выводов.
+  const input = useMemo<StageInput>(
+    () =>
+      requested ?? {
+        paths: [],
+        selectedId: null,
+        coverage: lab?.live?.node_coverage ?? report?.snapshot.node_coverage ?? [],
+        mode: "idle",
+      },
+    [requested, lab, report]
+  );
   const host = useRef<HTMLDivElement>(null);
   const stand = useRef<Stand | null>(null);
   const [ready, setReady] = useState(0);
@@ -27,7 +46,7 @@ export function Stage({ store, view, hidden }: { store: LabStore; view: string; 
   const live = useRef({ input, playing });
   live.current = { input, playing };
 
-  const selected = input?.paths.find((p) => p.id === input.selectedId) ?? null;
+  const selected = input.paths.find((p) => p.id === input.selectedId) ?? null;
   const layout = lab ? JSON.stringify(sceneNodes(lab)) : null;
 
   useEffect(() => {
@@ -46,12 +65,12 @@ export function Stage({ store, view, hidden }: { store: LabStore; view: string; 
     const onPick = (kind: PickKind, id: string | null) => {
       const now = live.current;
       if (kind === "line") {
-        now.input?.onSelect?.(now.input.selectedId === id ? null : id);
+        now.input.onSelect?.(now.input.selectedId === id ? null : id);
       } else if (kind === "node" || kind === "decoy") {
         setNodeId((open) => (open === id ? null : id));
       } else if (kind === null) {
         setNodeId(null);
-        now.input?.onSelect?.(null);
+        now.input.onSelect?.(null);
       }
     };
     // Сцена весит больше остального приложения, поэтому грузится отдельным файлом.
@@ -82,7 +101,7 @@ export function Stage({ store, view, hidden }: { store: LabStore; view: string; 
   const wide = width > WIDE;
   useEffect(() => {
     const target = stand.current;
-    if (!target || !input) {
+    if (!target) {
       return;
     }
     const panel = document.getElementById("main")?.getBoundingClientRect();
@@ -97,7 +116,7 @@ export function Stage({ store, view, hidden }: { store: LabStore; view: string; 
       decoy,
       alarm,
       open: nodeId,
-      inset: wide && panel ? panel.right : 0,
+      inset: wide && panel ? panel.right - 30 : 0,
       insetRight: wide && nodeId ? 330 : 0,
       top: wide ? 60 : 0,
     });
@@ -106,14 +125,14 @@ export function Stage({ store, view, hidden }: { store: LabStore; view: string; 
   }, [input, selected, decoy, alarm, nodeId, wide, width, ready]);
 
   useEffect(() => {
-    document.body.dataset.mode = hidden ? "idle" : (input?.mode ?? "idle");
-  }, [input?.mode, hidden]);
+    document.body.dataset.mode = hidden ? "idle" : input.mode;
+  }, [input.mode, hidden]);
 
   // Другой путь или экран — прежний показ атаки больше не к месту.
   useEffect(() => {
     stand.current?.stop();
     setStep(-1);
-  }, [input?.selectedId, view]);
+  }, [input.selectedId, view]);
   useEffect(() => setNodeId(null), [view]);
 
   const play = () => {
@@ -131,7 +150,7 @@ export function Stage({ store, view, hidden }: { store: LabStore; view: string; 
   return (
     <div className="stage-wrap" hidden={hidden}>
       <div ref={host} className="stage-host" aria-label="Объёмная схема стенда" />
-      {flat && lab && input && (
+      {flat && lab && (
         <div className="stage-flat panel" data-round-drawing={input.round ? "" : undefined}>
           <StandDiagram
             lab={lab}
@@ -181,7 +200,7 @@ export function Stage({ store, view, hidden }: { store: LabStore; view: string; 
           >
             <X size={20} aria-hidden="true" />
           </button>
-          <NodeInfo node={node} coverage={input?.coverage ?? []} store={store} />
+          <NodeInfo node={node} coverage={input.coverage} store={store} />
         </aside>
       )}
     </div>

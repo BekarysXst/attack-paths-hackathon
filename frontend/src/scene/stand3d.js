@@ -296,7 +296,7 @@ export function createStand(host, { nodes, onPick, onHover = () => {}, onLost = 
   let settled = false;
   function frame(now) {
     raf = requestAnimationFrame(frame);
-    if (!host.clientWidth) { last = now; return; } // сцена скрыта: видеокарту не занимаем
+    if (!host.clientWidth || !state.lines) { last = now; return; } // сцена скрыта: видеокарту не занимаем
     slow = slow * 0.95 + Math.min(now - last, 400) * 0.05;
     if (slow > 42 && now - eased > 2500) { // слабая машина: сначала чёткость, затем тени
       eased = now; quality -= 1; slow = 16;

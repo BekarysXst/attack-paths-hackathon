@@ -49,8 +49,12 @@ function browserPaint(): PaintEnvironment {
     // Одной кнопки с именем пути мало: схема с ним тоже должна быть в окне.
     visiblePathIds: (ids) =>
       isOnScreen(drawingElement()) ? ids.filter((id) => isOnScreen(pathElement(id))) : [],
-    bringIntoView: () =>
-      drawingElement()?.scrollIntoView({ block: "center", behavior: "auto" }),
+    bringIntoView: () => {
+      drawingElement()?.scrollIntoView({ block: "nearest", behavior: "auto" });
+      document
+        .querySelector("[data-round-path-id]")
+        ?.scrollIntoView({ block: "center", behavior: "auto" });
+    },
   };
 }
 

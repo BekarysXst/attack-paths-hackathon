@@ -3,15 +3,18 @@ import { useEffect, useMemo, useState } from "react";
 import type { ForesightChange, ForesightKind, ForesightResponse } from "../api/types";
 import type { ViewId } from "../App";
 import { DecoyPanel } from "../components/Decoy";
+import { Dock } from "../components/Dock";
 import { PathSteps } from "../components/PathSteps";
-import { StandDiagram } from "../components/StandDiagram";
 import { Command, Empty, Notice, ToneIcon } from "../components/ui";
+import { Verdict } from "../components/Verdict";
 import type { ActionsStore } from "../hooks/useActions";
 import type { LabStore } from "../hooks/useLab";
 import { useForesight, useForesightPaths } from "../hooks/useForesight";
 import { answerFor, CHANGE_KINDS, foresightHeadline, openingGroups } from "../lib/foresight";
 import { countOf } from "../lib/format";
+import type { ShieldSpec } from "../lib/stageScene";
 import { humanize, measuresById, pathTitle } from "../lib/words";
+import { OnStage } from "../scene/stage";
 
 interface WhatIfViewProps {
   store: LabStore;
@@ -43,31 +46,33 @@ export function WhatIfView({ store, actions, canOperate, open }: WhatIfViewProps
     return <Empty title="Перебираем изменения по одному" />;
   }
 
+  const shields = (actions.data?.items ?? [])
+    .filter((i) => i.kind === "measure" && i.status === "done" && !i.undone)
+    .flatMap((i) => i.node_ids.map((node) => ({ id: `${i.id}-${node}`, node })));
   const change =
     foresight.items.find((i) => i.id === chosenId) ?? foresight.items[0] ?? null;
-  const tone = !foresight.reliable ? "warn" : foresight.closed_now ? "neutral" : "danger";
+  const tone = !foresight.reliable ? "warn" : foresight.closed_now ? "accent" : "danger";
   return (
     <div className="screen">
-      <section className={`verdict verdict-${tone}`} aria-live="polite">
-        <ToneIcon tone={tone} size={40} />
-        <div className="verdict-text">
-          <p className="verdict-eyebrow">Что если завтра кто-то изменит одну настройку?</p>
-          <h1>{foresightHeadline(foresight)}</h1>
-          <p className="verdict-detail">
-            {foresight.closed_now
-              ? "Мы перебрали изменения по одному на копии данных. На стенде ничего не менялось."
-              : "Сейчас база открыта. Сначала закройте известные пути, потом смотрите, что откроет их снова."}
-          </p>
-        </div>
+      <Verdict
+        tone={tone}
+        eyebrow="Что если завтра кто-то изменит одну настройку?"
+        headline={foresightHeadline(foresight)}
+        detail={
+          foresight.closed_now
+            ? "Мы перебрали изменения по одному на копии данных. На стенде ничего не менялось."
+            : "Сейчас база открыта. Сначала закройте известные пути, потом смотрите, что откроет её снова."
+        }
+      >
         <button
           type="button"
-          className="btn btn-primary btn-big"
+          className="btn btn-light btn-big btn-wide"
           onClick={() => open(foresight.closed_now ? "round" : "plan")}
         >
           {foresight.closed_now ? "Проверить в раунде жюри" : "Закрыть пути"}
           <ArrowRight size={20} aria-hidden="true" />
         </button>
-      </section>
+      </Verdict>
 
       <div className="foresight-grid">
         <div className="stack">
@@ -76,6 +81,7 @@ export function WhatIfView({ store, actions, canOperate, open }: WhatIfViewProps
               foresight={foresight}
               change={change}
               store={store}
+              shields={shields}
               onChoose={setChosenId}
             />
           )}
@@ -109,11 +115,13 @@ function Question({
   foresight,
   change,
   store,
+  shields,
   onChoose,
 }: {
   foresight: ForesightResponse;
   change: ForesightChange;
   store: LabStore;
+  shields: ShieldSpec[];
   onChoose: (id: string) => void;
 }) {
   const { lab, names, report } = store;
@@ -175,16 +183,26 @@ function Question({
         </div>
       </div>
       {paths.error && <Notice tone="danger" title={paths.error} />}
-      <StandDiagram
-        lab={lab}
-        names={names}
+      <OnStage
         paths={opens ? (paths.data ?? []) : []}
-        selected={opens ? first : null}
+        selectedId={opens ? (first?.id ?? null) : null}
+        freshIds={first ? [first.id] : []}
         coverage={lab.live?.node_coverage ?? report?.snapshot.node_coverage ?? []}
-        minHeight={260}
+        mode={opens ? "open" : change.verdict === "unclear" ? "warn" : foresight.closed_now ? "closed" : "idle"}
+        shields={shields}
       />
+      <Dock>
+        <p className="caption">
+          <small>Расчёт, на стенде ничего не менялось</small>
+          {opens
+            ? "Так нарушитель дойдёт до базы"
+            : change.verdict === "unclear"
+              ? "Не хватает данных для ответа"
+              : "Новых путей к базе это не даёт"}
+        </p>
+      </Dock>
       {opens && first && (
-        <div className="path-story">
+        <div className="path-story path-list" style={{ "--c": "#ff3b2e" } as React.CSSProperties}>
           <h3>{pathTitle(first, names)}</h3>
           <PathSteps path={first} names={names} />
         </div>

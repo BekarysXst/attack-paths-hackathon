@@ -4,17 +4,18 @@ import { api, describeError } from "../api/client";
 import type {
   AttackPath,
   ComparisonResult,
-  OperationCheckResult,
   SnapshotListItem,
 } from "../api/types";
-import { PathSteps } from "../components/PathSteps";
-import { StandDiagram } from "../components/StandDiagram";
+import { Dock } from "../components/Dock";
+import { PathList } from "../components/PathList";
 import { Empty, Notice, Tag, Tone, ToneIcon } from "../components/ui";
+import { Verdict } from "../components/Verdict";
 import type { ViewId } from "../App";
 import type { LabStore } from "../hooks/useLab";
 import { countOf, formatDateTime, formatSpan, formatTime } from "../lib/format";
 import { pickPair } from "../lib/snapshots";
-import { humanize, operationName, operationStatus, pathTitle, stepsCount } from "../lib/words";
+import { humanize, operationName, operationStatus } from "../lib/words";
+import { OnStage } from "../scene/stage";
 
 interface CompareViewProps {
   store: LabStore;
@@ -96,24 +97,6 @@ export function CompareView({ store, canOperate, open }: CompareViewProps) {
 
   return (
     <div className="screen">
-      <header className="screen-head section-head">
-        <div>
-          <h1>До и после</h1>
-          <p>Сравниваются две настоящие проверки стенда, а не расчёт.</p>
-        </div>
-        {canOperate && (
-          <button
-            type="button"
-            className="btn"
-            disabled={store.checking}
-            onClick={() => void store.runCheck("verification")}
-          >
-            <RefreshCw size={18} className={store.checking ? "spin" : ""} aria-hidden="true" />
-            {store.checking ? "Проверяем стенд…" : "Проверить после правок"}
-          </button>
-        )}
-      </header>
-
       {error && <Notice tone="danger" title="Не удалось сравнить">{error}</Notice>}
 
       {items && !pair && (
@@ -127,8 +110,21 @@ export function CompareView({ store, canOperate, open }: CompareViewProps) {
         </div>
       )}
 
+      {result && !result.comparable && (
+        <Notice tone="warn" title="Эти две проверки сравнивать нельзя">
+          <ul className="bullets">
+            {result.refusal_reasons.map((reason) => (
+              <li key={reason}>{humanize(reason, lab)}</li>
+            ))}
+          </ul>
+        </Notice>
+      )}
+      {result?.comparable && (
+        <Outcome key={`${before}-${after}`} result={result} store={store} open={open} />
+      )}
       {items && pair && (
-        <div className="pick-pair">
+        <section className="panel pick-pair">
+          <h2>Какие проверки сравниваем</h2>
           {(["before", "after"] as const).map((side) => (
             <label key={side}>
               <span>{side === "before" ? "До" : "После"}</span>
@@ -145,19 +141,21 @@ export function CompareView({ store, canOperate, open }: CompareViewProps) {
               </select>
             </label>
           ))}
-        </div>
+          <p className="muted">Обе проверки настоящие, это не расчёт.</p>
+          {canOperate && (
+            <button
+              type="button"
+              className="btn"
+              disabled={store.checking}
+              onClick={() => void store.runCheck("verification")}
+            >
+              <RefreshCw size={18} className={store.checking ? "spin" : ""} aria-hidden="true" />
+              {store.checking ? "Проверяем стенд…" : "Проверить стенд ещё раз"}
+            </button>
+          )}
+        </section>
       )}
 
-      {result && !result.comparable && (
-        <Notice tone="warn" title="Эти две проверки сравнивать нельзя">
-          <ul className="bullets">
-            {result.refusal_reasons.map((reason) => (
-              <li key={reason}>{humanize(reason, lab)}</li>
-            ))}
-          </ul>
-        </Notice>
-      )}
-      {result?.comparable && <Outcome result={result} store={store} open={open} />}
     </div>
   );
 }
@@ -185,38 +183,53 @@ function Outcome({
   const baselineBroken = [...result.before_operations, ...result.after_operations].some(
     (op) => op.status === "baseline_failed"
   );
+  const [side, setSide] = useState<"before" | "after">("after");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const paths = side === "before" ? before : after;
+  const operations = side === "before" ? result.before_operations : result.after_operations;
+  // Номера общие для обеих сторон, чтобы цвет пути не менялся при переключении.
+  const order = [...result.persisted_paths, ...result.removed_paths, ...result.added_paths];
+  const numberOf = (path: AttackPath) => order.findIndex((p) => p.id === path.id) + 1;
+  const pathIds = new Set(paths.map((p) => p.id));
+  const select = (id: string | null) => {
+    if (id && !pathIds.has(id)) {
+      setSide(side === "before" ? "after" : "before");
+    }
+    setSelectedId(id);
+  };
   return (
     <>
-      <section className={`verdict verdict-${tone} outcome`}>
-        <div className="outcome-numbers" aria-label={`Путей было ${was}, стало ${now}`}>
-          <div>
-            <b>{was}</b>
-            <span>было в {formatTime(result.before_at)}</span>
+      <Verdict
+        tone={tone}
+        eyebrow={
+          <>
+            Подтверждённые пути до базы
+            {span !== null && span > 0 && `, прошло ${formatSpan(span)}`}
+          </>
+        }
+        mark={
+          <div className="outcome-numbers" aria-label={`Путей было ${was}, стало ${now}`}>
+            <div>
+              <b className="big">{was}</b>
+              <span>было в {formatTime(result.before_at)}</span>
+            </div>
+            <ArrowRight size={34} strokeWidth={3} aria-hidden="true" />
+            <div>
+              <b className="big">{now}</b>
+              <span>стало в {formatTime(result.after_at)}</span>
+            </div>
           </div>
-          <ArrowRight size={40} aria-hidden="true" />
-          <div>
-            <b>{now}</b>
-            <span>стало в {formatTime(result.after_at)}</span>
-          </div>
-        </div>
-        <div className="verdict-text">
-          <p className="verdict-eyebrow">
-            Подтверждённые пути до базы{span !== null && span > 0 && `, прошло ${formatSpan(span)}`}
-          </p>
-          <h2>{humanize(result.verdict_text, lab)}</h2>
-        </div>
+        }
+        headline={humanize(result.verdict_text, lab)}
+      >
         {proved && (
-          <button type="button" className="btn btn-primary btn-big" onClick={() => open("whatif")}>
+          <button type="button" className="btn btn-light btn-big btn-wide" onClick={() => open("whatif")}>
             Что откроет базу снова?
             <ArrowRight size={20} aria-hidden="true" />
           </button>
         )}
-      </section>
+      </Verdict>
 
-      <div className="half-grid">
-        <Side title="До" count={was} paths={before} operations={result.before_operations} store={store} />
-        <Side title="После" count={now} paths={after} operations={result.after_operations} store={store} />
-      </div>
       {baselineBroken && (
         <Notice tone="warn" title="Сервис не работал ещё до правок">
           Правки его не ломали, но и подтвердить их безопасность нельзя: сначала верните сервис,
@@ -224,99 +237,75 @@ function Outcome({
         </Notice>
       )}
 
-        <section className="panel changes-panel">
-          <h2>Что изменилось</h2>
-          <PathGroup title="Закрыты" tone="ok" paths={result.removed_paths} names={names} />
-          <PathGroup title="Появились" tone="danger" paths={result.added_paths} names={names} />
-          <PathGroup title="Остались" tone="warn" paths={result.persisted_paths} names={names} />
-          {was + now === 0 && <p className="muted">Путей не было ни до, ни после.</p>}
-          {result.manual_fact_changes.length > 0 && (
-            <>
-              <h3>Изменения в сведениях от человека</h3>
-              <ul className="bullets">
-                {result.manual_fact_changes.map((text) => (
-                  <li key={text}>{humanize(text, lab)}</li>
-                ))}
-              </ul>
-            </>
-          )}
-        </section>
-    </>
-  );
-}
+      <section className="panel changes-panel">
+        <h2>Что изменилось</h2>
+        {(
+          [
+            ["Закрыты", "ok", result.removed_paths],
+            ["Появились", "danger", result.added_paths],
+            ["Остались", "warn", result.persisted_paths],
+          ] as const
+        ).map(
+          ([title, groupTone, group]) =>
+            group.length > 0 && (
+              <div key={title}>
+                <Tag tone={groupTone}>
+                  {title}: {group.length}
+                </Tag>
+                <PathList
+                  paths={group}
+                  names={names}
+                  selectedId={selectedId}
+                  onSelect={select}
+                  numberOf={numberOf}
+                />
+              </div>
+            )
+        )}
+        {was + now === 0 && <p className="muted">Путей не было ни до, ни после.</p>}
+        {result.manual_fact_changes.length > 0 && (
+          <>
+            <h3>Изменения в сведениях от человека</h3>
+            <ul className="bullets">
+              {result.manual_fact_changes.map((text) => (
+                <li key={text}>{humanize(text, lab)}</li>
+              ))}
+            </ul>
+          </>
+        )}
+      </section>
 
-interface SideProps {
-  title: string;
-  count: number;
-  paths: AttackPath[];
-  operations: OperationCheckResult[];
-  store: LabStore;
-}
-
-function Side({ title, count, paths, operations, store }: SideProps) {
-  const { lab, names } = store;
-  return (
-    <section className="panel side" aria-label={title}>
-      <div className="side-head">
-        <h2>
-          {title}: {countOf(count, "путь", "пути", "путей")}
-        </h2>
-        <ul>
+      <OnStage
+        paths={paths}
+        selectedId={pathIds.has(selectedId ?? "") ? selectedId : null}
+        coverage={[]}
+        mode={paths.length > 0 ? "open" : side === "after" && proved ? "closed" : "warn"}
+        cut={side === "after" ? result.removed_paths : []}
+        numberOf={numberOf}
+        onSelect={select}
+      />
+      <Dock>
+        <div className="seg" role="group" aria-label="Какую проверку показать">
+          {(["before", "after"] as const).map((id) => (
+            <button key={id} type="button" aria-pressed={side === id} onClick={() => setSide(id)}>
+              {id === "before" ? "До" : "После"}
+            </button>
+          ))}
+        </div>
+        <ul className="services" aria-label="Рабочие сервисы">
           {operations.map((op) => {
             const status = operationStatus(op);
             return (
-              <li key={op.operation_id} className="with-icon">
-                <ToneIcon tone={status.tone} />
-                {operationName(op.operation_id, lab)} {status.text}
+              <li key={op.operation_id}>
+                <ToneIcon tone={status.tone} size={20} />
+                <span>
+                  {operationName(op.operation_id, lab)} <strong>{status.text}</strong>
+                </span>
               </li>
             );
           })}
         </ul>
-      </div>
-      {lab && (
-        <StandDiagram
-          lab={lab}
-          names={names}
-          paths={paths}
-          selected={null}
-          coverage={[]}
-          minHeight={236}
-          compact
-        />
-      )}
-    </section>
-  );
-}
-
-function PathGroup({
-  title,
-  tone,
-  paths,
-  names,
-}: {
-  title: string;
-  tone: Tone;
-  paths: AttackPath[];
-  names: LabStore["names"];
-}) {
-  if (paths.length === 0) {
-    return null;
-  }
-  return (
-    <div className="path-group">
-      <h3>
-        <Tag tone={tone}>
-          {title}: {paths.length}
-        </Tag>
-      </h3>
-      {paths.map((path) => (
-        <details key={path.id}>
-          <summary>
-            {pathTitle(path, names)}, {stepsCount(path)}
-          </summary>
-          <PathSteps path={path} names={names} />
-        </details>
-      ))}
-    </div>
+      </Dock>
+    </>
   );
 }

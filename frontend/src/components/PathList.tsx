@@ -18,6 +18,7 @@ interface PathListProps {
   closed?: boolean;
   badge?: (path: AttackPath) => ReactNode;
   extra?: (path: AttackPath) => ReactNode;
+  rowProps?: (path: AttackPath) => Record<string, string>;
 }
 
 /** Пути строками. Номер и цвет те же, что у линии на сцене; выбранный раскрыт по шагам. */
@@ -31,6 +32,7 @@ export function PathList({
   closed = false,
   badge,
   extra,
+  rowProps,
 }: PathListProps) {
   return (
     <ul className={`path-list ${closed ? "path-list-closed" : ""}`}>
@@ -43,6 +45,7 @@ export function PathList({
             <button
               type="button"
               className="path-row"
+              {...rowProps?.(path)}
               disabled={closed}
               aria-expanded={closed ? undefined : open}
               onClick={() => onSelect(open ? null : path.id)}
