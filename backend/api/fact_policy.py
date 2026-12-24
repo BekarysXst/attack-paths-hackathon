@@ -89,8 +89,15 @@ def check_manual_fact(body: ManualFactCreateRequest, inventory: InventoryConfig)
         raise bad_request(
             "Указанный целевой узел отсутствует в инвентаре стенда", field="target_node_id"
         )
-    if body.expires_at is not None and ensure_utc(body.expires_at) <= utc_now():
-        raise invalid_field("Срок действия факта уже прошёл", field="expires_at")
+    if body.expires_at is not None:
+        try:
+            expired = ensure_utc(body.expires_at) <= utc_now()
+        except OverflowError as exc:
+            raise invalid_field(
+                "Срок действия вне допустимых пределов", field="expires_at"
+            ) from exc
+        if expired:
+            raise invalid_field("Срок действия факта уже прошёл", field="expires_at")
 
     allowed = ALLOWED_ATTRIBUTES.get(body.fact_type, {})
     if any(name not in allowed for name in body.attributes):

@@ -559,9 +559,10 @@ def build_api_router() -> APIRouter:
         ack = SnapshotService.ingest_agent_report(
             state.db, state.inventory, body, agent_id_header=x_agent_id
         )
-        state.notify_report()
-        track_round_change(state, source=FactSource.AUTO)
-        maybe_start_auto_check(state)
+        if ack.accepted:  # otherwise a newer report of this node is already stored
+            state.notify_report()
+            track_round_change(state, source=FactSource.AUTO)
+            maybe_start_auto_check(state)
         # Both are evaluated: one request to report covers new ports and a waiting check.
         new_ports = _has_new_probe_targets(state, body, ack.probe_targets)
         wanted = report_requested_from(state, body.node_id)

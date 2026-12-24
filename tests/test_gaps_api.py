@@ -22,6 +22,7 @@ from test_api import OPERATOR_HEADERS, MockOpsRunner
 from test_audit_api import (
     QUIET,
     JsonDict,
+    _age_reports,
     _app_report,
     _clean_baseline,
     _lab,
@@ -33,7 +34,7 @@ from test_audit_api import (
 
 from backend.api import create_app
 from backend.api.rounds import Moment, mark_shown
-from backend.contracts import InventoryConfig
+from backend.contracts import InventoryConfig, utc_now
 
 __all__ = ["inv"]  # fixture
 
@@ -128,23 +129,32 @@ def test_proxy_separates_its_clients(tmp_path: Path) -> None:
 
 
 def test_late_report_does_not_replace_a_newer_one(tmp_path: Path, inv: InventoryConfig) -> None:
-    # ПАДАЕТ: «последний» отчёт выбирается по времени приёма. Старый отчёт, дошедший позже,
-    # скрывает новую слабость до следующего отчёта узла (до 10 с).
     with _lab(tmp_path) as (client, _):
         old = _app_report(inv, open_ssh=False)
         time.sleep(0.01)
         new = _app_report(inv, open_ssh=True)
-        for payload in (new, old):
-            assert client.post(REPORTS, json=payload).status_code == 200
+        acks = [client.post(REPORTS, json=payload).json() for payload in (new, old, new)]
+        assert [a["accepted"] for a in acks] == [True, False, True], "the same report may repeat"
         items = client.get("/api/v1/facts?node_id=app").json()["items"]
         assert any(f["fact_type"] == "ssh_key_trust" for f in items)
+
+
+@pytest.mark.parametrize("case", ["clock was ahead", "clock was set back"])
+def test_wrong_clock_does_not_mute_a_node(tmp_path: Path, inv: InventoryConfig, case: str) -> None:
+    with _lab(tmp_path) as (client, state):
+        ahead = timedelta(hours=1) if case == "clock was ahead" else timedelta()
+        first = _app_report(inv, open_ssh=False, ts=utc_now() + ahead)
+        assert client.post(REPORTS, json=first).json()["accepted"] is True
+        if case == "clock was set back":
+            _age_reports(state, "app", 16)
+        later = _app_report(inv, open_ssh=True, ts=utc_now() - timedelta(minutes=5))
+        assert client.post(REPORTS, json=later).json()["accepted"] is True
 
 
 @pytest.mark.parametrize("moment", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"])
 def test_extreme_dates_are_refused_cleanly(
     tmp_path: Path, inv: InventoryConfig, moment: str
 ) -> None:
-    # ПАДАЕТ: перевод в UTC даёт OverflowError, клиент получает 500 вместо 422.
     with _quiet_client(tmp_path) as client:
         report = client.post(REPORTS, json={**_node_report(inv, "ws"), "reported_at": moment})
         fact = client.post(
@@ -154,8 +164,6 @@ def test_extreme_dates_are_refused_cleanly(
 
 
 def test_many_ports_do_not_crowd_out_a_neighbour(tmp_path: Path, inv: InventoryConfig) -> None:
-    # ПАДАЕТ: из 64 целей проверки все занимает app, SSH на bak:2222 никто не проверяет,
-    # путь остаётся предположительным.
     def service(port: int, name: str) -> JsonDict:
         zones = ["user", "core"]
         return {"port": port, "service": name, "bind_address": "0.0.0.0", "zones": zones}
@@ -166,7 +174,8 @@ def test_many_ports_do_not_crowd_out_a_neighbour(tmp_path: Path, inv: InventoryC
         moved = [service(2222, "ssh")]
         client.post(REPORTS, json={**_node_report(inv, "bak"), "listening_services": moved})
         targets = client.post(REPORTS, json=_node_report(inv, "ws")).json()["probe_targets"]
-        assert ("bak", 2222) in {(t["node_id"], t["port"]) for t in targets}
+        assert len(targets) == 64
+        assert (targets[0]["node_id"], targets[0]["port"]) == ("bak", 2222), "SSH goes first"
 
 
 def _many_keys(count: int) -> list[JsonDict]:
@@ -287,6 +296,16 @@ def test_double_clicks_start_one_action(tmp_path: Path) -> None:
         assert sorted(codes) == [200] + [409] * 4
         assert _answer(client, "app", _tasks(client, "app")[0])
         assert _start(client, "undo", _latest(client)["id"]).status_code == 409, "undo of an undo"
+
+
+def test_a_command_tells_when_it_is_too_late_to_start(tmp_path: Path) -> None:
+    """The screen reports a silent node after 30 s; the node must not run the command later."""
+    with _lab(tmp_path, ON) as (client, state):
+        assert _start(client, "weakness", "trust-key").status_code == 200
+        record = next(iter(state.actions._all().values()))
+        record.stage_started_at -= timedelta(seconds=20)
+        (task,) = _tasks(client, "bak")
+        assert 0 < task["expires_in_sec"] <= 5
 
 
 def test_action_continues_after_a_restart(tmp_path: Path) -> None:
