@@ -23,6 +23,7 @@ export async function openPage(url, { width = 1366, height = 768 } = {}) {
   const waiting = new Map();
   const problems = [];
   const requests = [];
+  const frames = [];
   let nextId = 0;
   let buffer = '';
 
@@ -45,6 +46,8 @@ export async function openPage(url, { width = 1366, height = 768 } = {}) {
         problems.push(`${message.params.entry.text} ${message.params.entry.url ?? ''}`);
       } else if (message.method === 'Network.requestWillBeSent') {
         requests.push(message.params.request.url);
+      } else if (message.method === 'Target.attachedToTarget' && message.sessionId) {
+        void openFrame(message.params);
       }
     }
   });
@@ -56,59 +59,78 @@ export async function openPage(url, { width = 1366, height = 768 } = {}) {
       input.write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
     });
 
+  const DOMAINS = ['Page.enable', 'Runtime.enable', 'Network.enable', 'Log.enable'];
+  // Рамка sandbox живёт в своём процессе: подключаемся до её первого запроса.
+  const openFrame = async ({ sessionId: id, targetInfo }) => {
+    await Promise.all(DOMAINS.map((method) => raw(method, {}, id).catch(() => {})));
+    await raw('Runtime.runIfWaitingForDebugger', {}, id);
+    if (targetInfo.type === 'iframe') frames.push(id);
+  };
+
   const { targetId } = await raw('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await raw('Target.attachToTarget', { targetId, flatten: true });
   const send = (method, params) => raw(method, params, sessionId);
-  await Promise.all([send('Page.enable'), send('Runtime.enable'), send('Network.enable'), send('Log.enable')]);
+  await Promise.all(DOMAINS.map((method) => send(method)));
+  await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url });
 
-  const evaluate = async (expression) => {
-    const { result, exceptionDetails } = await send('Runtime.evaluate', {
-      expression, returnByValue: true, awaitPromise: true,
-    });
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? expression);
-    return result.value;
+  // Одни и те же действия для страницы и для рамки во весь экран.
+  const driver = (target) => {
+    const evaluate = async (expression) => {
+      const { result, exceptionDetails } = await raw('Runtime.evaluate', {
+        expression, returnByValue: true, awaitPromise: true,
+      }, target);
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? expression);
+      return result.value;
+    };
+    const waitFor = async (expression, { timeout = 20_000, what = expression } = {}) => {
+      const deadline = Date.now() + timeout;
+      while (Date.now() < deadline) {
+        const value = await evaluate(expression).catch(() => null);
+        if (value) return value;
+        await sleep(100);
+      }
+      throw new Error(`Не дождались за ${timeout} мс: ${what}`);
+    };
+    const FIND = `(text, sel) => [...document.querySelectorAll(sel)].find((el) =>
+      el.offsetParent !== null && !el.disabled &&
+      (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').includes(text))`;
+    // Real mouse click in the middle of a visible control found by its text.
+    const click = async (text, selector = 'button, [role=tab], a, summary, label') => {
+      const args = `${JSON.stringify(text)}, ${JSON.stringify(selector)}`;
+      const point = await waitFor(
+        `(() => { const el = (${FIND})(${args}); if (!el) return null; el.scrollIntoView({ block: 'center' });
+          const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
+        { what: `кнопка «${text}»` },
+      );
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+      }
+    };
+    const fill = async (selector, value) => {
+      await waitFor(`!!document.querySelector(${JSON.stringify(selector)})`);
+      await evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+      await send('Input.insertText', { text: value });
+    };
+    const text = () => evaluate('document.body.innerText');
+    return { evaluate, waitFor, click, fill, text };
   };
-  const waitFor = async (expression, { timeout = 20_000, what = expression } = {}) => {
-    const deadline = Date.now() + timeout;
-    while (Date.now() < deadline) {
-      const value = await evaluate(expression).catch(() => null);
-      if (value) return value;
-      await sleep(100);
-    }
-    throw new Error(`Не дождались за ${timeout} мс: ${what}`);
-  };
-  const FIND = `(text, sel) => [...document.querySelectorAll(sel)].find((el) =>
-    el.offsetParent !== null && !el.disabled &&
-    (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').includes(text))`;
-  // Real mouse click in the middle of a visible control found by its text.
-  const click = async (text, selector = 'button, [role=tab], a, summary, label') => {
-    const args = `${JSON.stringify(text)}, ${JSON.stringify(selector)}`;
-    const point = await waitFor(
-      `(() => { const el = (${FIND})(${args}); if (!el) return null; el.scrollIntoView({ block: 'center' });
-        const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
-      { what: `кнопка «${text}»` },
-    );
-    for (const type of ['mousePressed', 'mouseReleased']) {
-      await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
-    }
-  };
-  const fill = async (selector, value) => {
-    await waitFor(`!!document.querySelector(${JSON.stringify(selector)})`);
-    await evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
-    await send('Input.insertText', { text: value });
+  const page = driver(sessionId);
+  const frame = async () => {
+    for (let i = 0; i < 100 && frames.length === 0; i += 1) await sleep(100);
+    if (frames.length === 0) throw new Error('Рамка не открылась');
+    return driver(frames[0]);
   };
   const screenshot = async (path) => {
     const { data } = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(path, Buffer.from(data, 'base64'));
   };
-  const text = () => evaluate('document.body.innerText');
   const close = async () => {
     await raw('Browser.close').catch(() => {});
     await sleep(300);
     chrome.kill();
     rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   };
-  return { send, evaluate, waitFor, click, fill, screenshot, text, close, problems, requests };
+  return { send, ...page, frame, screenshot, close, problems, requests };
 }
