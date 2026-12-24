@@ -204,6 +204,7 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
         <RunMeasuresDialog
           measures={toRun}
           snapshotId={report.snapshot_id}
+          inPlan={toRun.every((m) => recommended.includes(m.id))}
           actions={actions}
           onClose={() => setToRun(null)}
         />

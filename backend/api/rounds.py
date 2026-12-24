@@ -31,7 +31,7 @@ from backend.contracts import (
     SnapshotCompleteness,
     utc_now,
 )
-from backend.model import evaluate_model
+from backend.model import evaluate_model, path_ids_open_before
 from backend.snapshots import (
     SnapshotService,
     current_clock_id,
@@ -312,6 +312,22 @@ def _baseline_path_ids(state: AppState, baseline: Snapshot) -> tuple[set[str], s
     )
 
 
+def _newly_opened(
+    state: AppState, baseline: Snapshot, snapshot: Snapshot, known: set[str]
+) -> list[AttackPath]:
+    """Confirmed paths that the change has opened, without detours that were always possible."""
+    fresh = [p for p in _evaluate(state, snapshot).confirmed_paths if p.id not in known]
+    if not fresh:
+        return []
+    old = path_ids_open_before(
+        inventory=state.inventory,
+        before=baseline.facts,
+        now=snapshot.facts,
+        goal_id=snapshot.goal_id,
+    )
+    return [p for p in fresh if p.id not in old]
+
+
 def _with_observation(
     state: AppState,
     jury_round: JuryRound,
@@ -459,7 +475,7 @@ def track_round_change(
                 )
             }
         )
-        new_paths = [p for p in result.confirmed_paths if p.id not in known]
+        new_paths = _newly_opened(state, baseline, snapshot, known)
         if new_paths:
             report = with_paths_shown(
                 assemble_report(state, snapshot, not_run_operations(state.inventory)),
@@ -519,7 +535,7 @@ def advance_round_with_report(state: AppState, snapshot: Snapshot, report: Repor
         if baseline is None:
             return
         known, _ = _baseline_path_ids(state, baseline)
-        new_paths = [p for p in _evaluate(state, snapshot).confirmed_paths if p.id not in known]
+        new_paths = _newly_opened(state, baseline, snapshot, known)
         if not new_paths:
             return
         if not {p.id for p in new_paths} & {p.id for p in report.confirmed_paths}:

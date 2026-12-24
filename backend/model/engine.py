@@ -172,6 +172,12 @@ def _step_text(step: _RouteStep) -> str:
     return f"{edge.text} ({_CARRIED_NAME[edge.token[0]]} на {holder.node_id})"
 
 
+def _path_id(goal_id: str, status: PathStatus, mechs: frozenset[str]) -> str:
+    """The ID depends on the weaknesses only: re-routing or new weights do not rename a path."""
+    canonical = f"{goal_id}|{status.value}|" + "|".join(sorted(mechs))
+    return "P-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:10].upper()
+
+
 def _materialize_path(
     *,
     goal_id: str,
@@ -183,9 +189,7 @@ def _materialize_path(
     start_node: str,
     weights: WeightsConfig,
 ) -> AttackPath:
-    # The ID depends on the weaknesses only, so re-routing or new weights do not rename a path.
-    canonical = f"{goal_id}|{status.value}|" + "|".join(sorted(mechs))
-    path_id = "P-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:10].upper()
+    path_id = _path_id(goal_id, status, mechs)
 
     nodes = [start_node]
     for step in route:
@@ -355,3 +359,50 @@ __all__ = [
     "evaluate_model",
     "goal_reachable",
 ]
+
+
+def path_ids_open_before(
+    *,
+    inventory: InventoryConfig,
+    before: Sequence[Fact],
+    now: Sequence[Fact],
+    goal_id: str,
+    max_operations: int = DEFAULT_MAX_OPERATIONS,
+) -> set[str]:
+    """Confirmed paths of `now` that need nothing but moves already possible in `before`.
+
+    Nodes report one after another. When a shorter way closes first, a longer one that was always
+    there becomes minimal for a moment; it is not a path that the last change has opened. Ports are
+    ignored, so a service that moved to another port does not count as a new move either.
+    """
+    goal = inventory.goal_map()[goal_id]
+    old = build_attack_graph(build_index(inventory, before))
+    new = build_attack_graph(build_index(inventory, now))
+
+    def move(e: Edge) -> tuple[object, ...]:
+        return e.mech, e.from_node, e.from_admin, e.to_state, e.token, e.network
+
+    old_moves = {move(e) for e in old.edges if e.confirmed}
+    edges = [e for e in new.edges if e.confirmed and move(e) in old_moves]
+    graph = AttackGraph(edges=edges, holders={})
+    for token, holders in new.holders.items():
+        places = {(h.node_id, h.needs_admin) for h in old.holders.get(token, [])}
+        graph.holders[token] = [h for h in holders if (h.node_id, h.needs_admin) in places]
+    names = sorted({e.mech for e in edges})
+    found = minimal_weakness_sets(
+        edges,
+        graph,
+        {name: 1 << i for i, name in enumerate(names)},
+        (inventory.lab.start.node_id, inventory.lab.start.privilege),
+        goal.target_node,
+        goal.access_level == AccessLevel.ADMIN,
+        max_operations,
+    )
+    return {
+        _path_id(
+            goal.id,
+            PathStatus.CONFIRMED,
+            frozenset(name for i, name in enumerate(names) if mask & (1 << i)),
+        )
+        for mask in found.masks
+    }

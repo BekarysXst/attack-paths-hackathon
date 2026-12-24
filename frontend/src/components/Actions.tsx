@@ -1,5 +1,5 @@
 import { Play, RefreshCw, RotateCcw, Undo2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ActionCreateRequest, RemediationMeasureSpec } from "../api/types";
 import type { ActionsStore } from "../hooks/useActions";
 import { actionState } from "../lib/actions";
@@ -11,16 +11,29 @@ import { Dialog, Notice, ToneIcon } from "./ui";
 export function RunMeasuresDialog({
   measures,
   snapshotId,
+  inPlan,
   actions,
   onClose,
 }: {
   measures: RemediationMeasureSpec[];
   snapshotId: string;
+  /** Все эти правки есть и в плане по последней проверке. */
+  inPlan: boolean;
   actions: ActionsStore;
   onClose: () => void;
 }) {
   const [approved, setApproved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const latest = useRef({ snapshotId, inPlan });
+  latest.current = { snapshotId, inPlan };
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
   const waiting = measures.filter((m) => m.needs_owner_approval);
   const owners = [...new Set(waiting.map((m) => m.owner))].join(", ");
   return (
@@ -29,14 +42,34 @@ export function RunMeasuresDialog({
         className="form"
         onSubmit={(e) => {
           e.preventDefault();
+          setError(null);
           void actions
-            .start({
-              kind: "measure",
-              target_ids: measures.map((m) => m.id),
-              snapshot_id: snapshotId,
-              owner_approved: approved,
+            .start((attempt) => {
+              if (!open.current) {
+                return "Отменено";
+              }
+              if (!latest.current.inPlan) {
+                return "Стенд изменился, и план теперь другой. Закройте окно и посмотрите новые правки";
+              }
+              setChecking(attempt > 0);
+              return {
+                kind: "measure",
+                target_ids: measures.map((m) => m.id),
+                snapshot_id: latest.current.snapshotId,
+                owner_approved: approved,
+              };
             })
-            .then((message) => (message ? setError(message) : onClose()));
+            .then((message) => {
+              if (!open.current) {
+                return;
+              }
+              setChecking(false);
+              if (message) {
+                setError(message);
+              } else {
+                onClose();
+              }
+            });
         }}
       >
         <p>Узлы выполнят {measures.length === 1 ? "эту команду" : "эти команды"} и сразу пришлют новые данные.</p>
@@ -53,6 +86,11 @@ export function RunMeasuresDialog({
             <input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} />
             <span>Согласие получено: {owners}</span>
           </label>
+        )}
+        {checking && (
+          <p className="muted" role="status">
+            Стенд только что изменился. Дождёмся новой проверки и выполним, это несколько секунд.
+          </p>
         )}
         {error && (
           <p className="field-error" role="alert">

@@ -17,7 +17,7 @@ from backend.contracts import (
     utc_now,
 )
 from backend.contracts.domain import AttackPath, ModelEvaluationResult
-from backend.model import evaluate_model
+from backend.model import evaluate_model, path_ids_open_before
 from backend.model.edges import build_attack_graph
 from backend.model.facts_index import build_index
 from backend.model.provenance import goal_reachable
@@ -422,3 +422,41 @@ def test_stored_ssh_key_needs_public_key_login() -> None:
 
     assert moves(True) > 0
     assert moves(False) == 0
+
+
+def _detour_lab(*, direct: bool, app_port: int = 22, dev_reach: bool = True) -> Lab:
+    """ws opens app directly and also through dev; the way through dev is hidden as a detour."""
+    lab = Lab().ssh("dev").ssh("app", port=app_port).ssh("db").reach("ws", "dev", 22)
+    lab.reach("ws", "app", app_port, ok=direct).reach("app", "db", 22)
+    if dev_reach:
+        lab.reach("dev", "app", app_port)
+    lab.key("ws", "KW").trust("dev", "KW").trust("app", "KW")
+    return lab.key("app", "KA").trust("db", "KA", "root")
+
+
+def _new_ids(before: Lab, now: Lab) -> set[str]:
+    old = path_ids_open_before(inventory=INV, before=before.facts, now=now.facts, goal_id="db_any")
+    known = {p.id for p in before.run().confirmed_paths}
+    return {p.id for p in now.run().confirmed_paths} - known - old
+
+
+def test_a_detour_that_was_always_there_is_not_a_new_path() -> None:
+    before = _detour_lab(direct=True)
+    for port in (22, 2222):  # SSH moves: ws has noticed it, dev has not or already has
+        now = _detour_lab(direct=False, app_port=port)
+        assert {p.id for p in now.run().confirmed_paths} != {
+            p.id for p in before.run().confirmed_paths
+        }
+        assert _new_ids(before, now) == set()
+
+
+def test_an_opened_network_or_a_copied_key_is_still_a_new_path() -> None:
+    closed = _detour_lab(direct=True, dev_reach=False)
+    assert len(_new_ids(closed, _detour_lab(direct=False))) == 1
+
+    def lab() -> Lab:
+        stand = Lab().ssh("app").ssh("db").reach("ws", "app", 22).reach("app", "db", 22)
+        return stand.key("app", "KA").trust("app", "KD").trust("db", "KA", "root").key("db", "KD")
+
+    assert lab().run().confirmed_paths == []
+    assert len(_new_ids(lab(), lab().key("ws", "KD"))) == 1

@@ -256,10 +256,11 @@ try {
     const foreign = page.requests.filter((u) => !u.startsWith(origin) && !/^(data|blob|about):/.test(u));
     if (foreign.length) throw new Error(`внешние запросы: ${[...new Set(foreign)].join(', ')}`);
     // 409 при старте раунда — штатный отказ: стенд изменился после снимка, экран сам берёт свежий.
-    const refused = page.problems.filter((p) => p.includes('409') && p.endsWith('/api/v1/rounds'));
+    // То же с планом: окно ждёт новую проверку и повторяет команду. Успех проверен в своём шаге.
+    const refused = page.problems.filter((p) => p.includes('409') && /\/api\/v1\/(rounds|actions)$/.test(p));
     const problems = page.problems.filter((p) => !refused.includes(p));
     if (problems.length) throw new Error(problems.slice(0, 3).join(' | '));
-    return `${page.requests.length} запросов, все к стенду; повторных снимков перед раундом: ${refused.length}`;
+    return `${page.requests.length} запросов, все к стенду; штатных отказов до свежей проверки: ${refused.length}`;
   });
 } finally {
   await page.close();

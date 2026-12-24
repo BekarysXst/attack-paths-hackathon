@@ -5,6 +5,11 @@ import type { ActionCreateRequest, ActionsResponse, LabAction } from "../api/typ
 const RUNNING_POLL_MS = 700;
 const IDLE_POLL_MS = 5000;
 
+const PLAN_RETRY_MS = 1000;
+const PLAN_RETRIES = 30;
+
+type ActionRequest = ActionCreateRequest | ((attempt: number) => ActionCreateRequest | string);
+
 export interface ActionsStore {
   /** false — сервер не разрешает запуск с экрана: остаются команды для терминала. */
   enabled: boolean;
@@ -12,8 +17,12 @@ export interface ActionsStore {
   running: LabAction | null;
   /** Запрос отправлен или команда выполняется: вторую сервер не примет. */
   busy: boolean;
-  /** null — принято, иначе причина отказа. */
-  start: (body: ActionCreateRequest) => Promise<string | null>;
+  /**
+   * null — принято, иначе причина отказа. Функция вместо запроса нужна для правок плана: сразу после
+   * изменения стенда сервер ждёт новую проверку, и запрос повторяется с её снимком. Строка из
+   * функции прекращает ожидание.
+   */
+  start: (request: ActionRequest) => Promise<string | null>;
 }
 
 export function useActions(
@@ -55,11 +64,25 @@ export function useActions(
   }, [load, runningId]);
 
   const start = useCallback(
-    async (body: ActionCreateRequest): Promise<string | null> => {
+    async (request: ActionRequest): Promise<string | null> => {
       setSending(true);
       try {
-        await api.startAction(body);
-        return null;
+        for (let attempt = 0; ; attempt += 1) {
+          const body = typeof request === "function" ? request(attempt) : request;
+          if (typeof body === "string") {
+            return body;
+          }
+          try {
+            await api.startAction(body);
+            return null;
+          } catch (err) {
+            const outdated = err instanceof ApiError && err.errorCode === "plan_outdated";
+            if (!outdated || typeof request !== "function" || attempt >= PLAN_RETRIES) {
+              throw err;
+            }
+            await new Promise((resolve) => window.setTimeout(resolve, PLAN_RETRY_MS));
+          }
+        }
       } catch (err) {
         if (err instanceof ApiError && err.isForbidden) {
           onRefused(err.message);

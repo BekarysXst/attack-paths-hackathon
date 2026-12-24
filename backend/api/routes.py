@@ -6,6 +6,7 @@ from fastapi import APIRouter, Cookie, Depends, Header, Query, Request, Response
 
 from backend.api.checks import maybe_start_auto_check, report_requested_from, start_check
 from backend.api.errors import (
+    ApiProblem,
     ForbiddenRoleError,
     bad_request,
     conflict,
@@ -201,16 +202,21 @@ def _has_new_probe_targets(
     return bool(fresh)
 
 
+def _plan_outdated(message: str) -> ApiProblem:
+    """Its own code: the screen waits for the new check and repeats the confirmed command."""
+    return ApiProblem(409, "plan_outdated", message)
+
+
 def _measures_to_run(state: AppState, body: ActionCreateRequest) -> list[RemediationMeasureSpec]:
     """Measures of an up-to-date plan that keep the services and the observability working."""
     if body.snapshot_id is None or not body.target_ids:
         raise bad_request("Не указаны правки или снимок, по которому они выбраны")
     snapshot = _require_snapshot(state, body.snapshot_id)
     if _latest_id_for_plan(state, snapshot.id, snapshot.goal_id) != snapshot.id:
-        raise conflict("Стенд изменился после этого плана. Посмотрите обновлённый план")
+        raise _plan_outdated("Стенд изменился после этого плана. Посмотрите обновлённый план")
     drift = state.live.drift_from(snapshot.id, state.live.observe(utc_now()))
     if drift is not None and drift.changed:
-        raise conflict("Стенд изменился после этого плана. Дождитесь новой проверки")
+        raise _plan_outdated("Стенд изменился после этого плана. Дождитесь новой проверки")
     derived = derive_measures(state.inventory, state.catalog, snapshot.facts)
     known = {m.id: m for m in (*derived, *state.catalog.measures)}
     if not known.keys() >= set(body.target_ids):
