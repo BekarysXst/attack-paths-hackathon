@@ -73,6 +73,7 @@ class ApiSettings:
     operator_code: str | None = field(default=None, repr=False)
     cors_origins: tuple[str, ...] = ()
     ui_actions: bool = False
+    trusted_proxies: tuple[str, ...] = ("frontend",)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> ApiSettings:
@@ -82,6 +83,9 @@ class ApiSettings:
         keep = _env_number(src, "AGENT_REPORTS_KEEP")
         max_body = _env_number(src, "MAX_BODY_BYTES")
         origins = tuple(o.strip() for o in src.get("CORS_ORIGINS", "").split(",") if o.strip())
+        proxies = tuple(
+            p.strip() for p in src.get("TRUSTED_PROXIES", "frontend").split(",") if p.strip()
+        )
         return cls(
             auto_check=_env_bool(src, "AUTO_CHECK", True),
             ops_watch_sec=30.0 if ops_watch is None else ops_watch,
@@ -92,6 +96,7 @@ class ApiSettings:
             operator_code=src.get("OPERATOR_CODE", "").strip() or None,
             cors_origins=origins,
             ui_actions=_env_bool(src, "UI_ACTIONS", False),
+            trusted_proxies=proxies,
         )
 
 

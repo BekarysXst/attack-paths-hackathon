@@ -70,33 +70,58 @@ def _quiet_client(tmp_path: Path, settings: Any = QUIET) -> TestClient:
 # --------------------------------------------------------------- operator code
 
 
+def _code(client: TestClient, code: str, address: str | None = None) -> Any:
+    headers = {**OPERATOR_HEADERS, "X-Operator-Code": code}
+    if address is not None:
+        headers["X-Real-IP"] = address
+    return client.post("/api/v1/checks", json={}, headers=headers)
+
+
 def test_guessing_does_not_lock_out_the_operator(tmp_path: Path) -> None:
-    # ПАДАЕТ: лимит проверяется раньше кода. Пять неверных кодов с того же видимого адреса
-    # (один ноутбук или общий шлюз Docker) отключают верный код на минуту.
+    """One visible address for everybody: a guesser must not stop the operator's browser."""
     with _lab(tmp_path, replace(QUIET, operator_code=CODE)) as (client, _):
+        first = _code(client, CODE)
+        assert first.status_code == 200
+        cookie = first.headers["set-cookie"].lower()
+        assert "httponly" in cookie and "samesite=strict" in cookie and CODE not in cookie
+        guesser = TestClient(client.app)
+        assert [_code(guesser, f"wrong-{n}").status_code for n in range(7)] == [403] * 5 + [429] * 2
+        assert _code(client, CODE).status_code == 200
+        lab = client.get("/api/v1/lab", headers={**OPERATOR_HEADERS, "X-Operator-Code": CODE})
+        assert lab.json()["current_role"] == "operator"
 
-        def post(code: str) -> int:
-            headers = {**OPERATOR_HEADERS, "X-Operator-Code": code, "X-Real-IP": "172.28.0.1"}
-            return client.post("/api/v1/checks", json={}, headers=headers).status_code
 
-        assert post(CODE) == 200
-        for number in range(6):
-            post(f"wrong-{number}")
-        assert post(CODE) == 200
+def test_limit_still_holds_against_guessing(tmp_path: Path) -> None:
+    with _lab(tmp_path, replace(QUIET, operator_code=CODE)) as (client, _):
+        assert _code(client, CODE).status_code == 200
+        guesser = TestClient(client.app)
+        guesser.cookies.set("operator_session", "invented")
+        for number in range(5):
+            _code(guesser, f"wrong-{number}")
+        refused = _code(guesser, CODE)
+        assert refused.status_code == 429, "the refusal must not tell which code is right"
+        wait = int(refused.headers["Retry-After"])
+        assert 0 < wait <= 60 and f"через {wait} с" in refused.json()["message"]
+        assert _code(client, "wrong-again").status_code == 429, "a session does not replace a code"
 
 
 def test_invented_addresses_do_not_lock_out_everyone(tmp_path: Path) -> None:
-    # ПАДАЕТ: при прямом обращении к backend (порт 8000 виден из mgmt) X-Real-IP задаёт сам
-    # клиент. 50 выдуманных адресов исчерпывают общий лимит, и отказ получают все.
+    """X-Real-IP is believed only when our own proxy sends it."""
     with _lab(tmp_path, replace(QUIET, operator_code=CODE)) as (client, _):
-
-        def post(code: str, address: str) -> int:
-            headers = {**OPERATOR_HEADERS, "X-Operator-Code": code, "X-Real-IP": address}
-            return client.post("/api/v1/checks", json={}, headers=headers).status_code
-
+        direct = TestClient(client.app, client=("10.9.0.9", 40000))
         for number in range(55):
-            post(f"wrong-{number}", f"198.51.100.{number}")
-        assert post(CODE, "192.0.2.10") == 200
+            _code(direct, f"wrong-{number}", f"198.51.100.{number}")
+        proxy = TestClient(client.app, client=("frontend", 40000))
+        assert _code(proxy, CODE, "192.0.2.10").status_code == 200
+
+
+def test_proxy_separates_its_clients(tmp_path: Path) -> None:
+    with _lab(tmp_path, replace(QUIET, operator_code=CODE)) as (client, _):
+        proxy = TestClient(client.app, client=("frontend", 40000))
+        for number in range(6):
+            _code(proxy, f"wrong-{number}", "192.0.2.66")
+        assert _code(proxy, CODE, "192.0.2.66").status_code == 429
+        assert _code(proxy, CODE, "192.0.2.10").status_code == 200
 
 
 # --------------------------------------------------------------- reports

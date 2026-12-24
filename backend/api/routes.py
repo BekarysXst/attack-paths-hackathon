@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Cookie, Depends, Header, Query, Request, Response
 
 from backend.api.checks import maybe_start_auto_check, report_requested_from, start_check
 from backend.api.errors import (
@@ -23,7 +23,7 @@ from backend.api.rounds import (
     stop_round,
     track_round_change,
 )
-from backend.api.security import verify_agent_token
+from backend.api.security import SESSION_COOKIE, SESSION_MAX_AGE_SEC, verify_agent_token
 from backend.api.state import AppState
 from backend.contracts import (
     API_PREFIX,
@@ -89,21 +89,43 @@ def get_caller_role(x_role: str | None = Header(default=None, alias="X-Role")) -
     raise ForbiddenRoleError
 
 
-def _client_key(request: Request, x_real_ip: str | None = Header(default=None)) -> str:
+def _client_key(
+    request: Request,
+    x_real_ip: str | None = Header(default=None),
+    state: AppState = Depends(get_ctx),
+) -> str:
+    """Client address; X-Real-IP is believed only when our own proxy sent it."""
     host = request.client.host if request.client is not None else "unknown"
-    return f"{host}|{(x_real_ip or '')[:64]}"
+    if x_real_ip and state.proxies.trusts(host):
+        return f"{host}|{x_real_ip[:64]}"
+    return host
+
+
+def _remember_operator(response: Response, session: str | None) -> None:
+    """Give the browser a session value; a page script cannot read it."""
+    if session is not None:
+        response.set_cookie(
+            SESSION_COOKIE,
+            session,
+            max_age=SESSION_MAX_AGE_SEC,
+            path=API_PREFIX,
+            httponly=True,
+            samesite="strict",
+        )
 
 
 def require_operator(
+    response: Response,
     role: Role = Depends(get_caller_role),
     code: str | None = Header(default=None, alias="X-Operator-Code"),
+    session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
     client: str = Depends(_client_key),
     state: AppState = Depends(get_ctx),
 ) -> Role:
     """Enforce the operator role and, when configured, the operator code (SPEC 9, T19)."""
     if role != Role.OPERATOR:
         raise ForbiddenRoleError
-    state.gate.verify(code, client)
+    _remember_operator(response, state.gate.verify(code, client, session))
     return role
 
 
@@ -207,11 +229,15 @@ def build_api_router() -> APIRouter:
 
     @router.get("/lab", response_model=LabSummaryResponse)
     def get_lab(
+        response: Response,
         role: Role = Depends(get_caller_role),
         code: str | None = Header(default=None, alias="X-Operator-Code"),
+        session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
         client: str = Depends(_client_key),
         state: AppState = Depends(get_ctx),
     ) -> LabSummaryResponse:
+        current_role, new_session = state.gate.verified_role(role, code, client, session)
+        _remember_operator(response, new_session)
         latest_id = state.db.get_latest_snapshot_id()
         active_round = state.db.get_active_round()
         inventory = state.inventory
@@ -231,7 +257,7 @@ def build_api_router() -> APIRouter:
             nodes=inventory.nodes,
             goals=inventory.goals,
             working_operations=inventory.working_operations,
-            current_role=state.gate.verified_role(role, code, client),
+            current_role=current_role,
             latest_snapshot_id=latest_id,
             latest_complete_snapshot_id=state.db.get_latest_snapshot_id(trustworthy_only=True),
             active_round_id=active_round.id if active_round else None,

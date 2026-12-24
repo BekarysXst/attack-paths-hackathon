@@ -792,6 +792,8 @@ def test_operator_code_and_rate_limit(tmp_path: Path) -> None:
             assert wrong.status_code == 403 and CANARY not in wrong.text
         blocked = post({**OPERATOR_HEADERS, "X-Operator-Code": "one-more"})
         assert blocked.status_code == 429
+        assert post(good).status_code == 200, "a browser that proved the code keeps working"
+        client.cookies.clear()
         assert post(good).status_code == 429, "guessing must not learn the right code"
         assert role(good)["current_role"] == "observer"
         assert client.get("/api/v1/snapshots").status_code == 200, "reading is never blocked"

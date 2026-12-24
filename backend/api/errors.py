@@ -68,12 +68,21 @@ _HTTP_TEXTS = {
 class ApiProblem(Exception):
     """Expected refusal. `message` is written by us and must not contain client input."""
 
-    def __init__(self, status: int, code: str, message: str, *, field: str | None = None) -> None:
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        *,
+        field: str | None = None,
+        retry_after_sec: int | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
         self.message = message
         self.field = field
+        self.retry_after_sec = retry_after_sec
 
 
 class ForbiddenRoleError(PermissionError):
@@ -199,12 +208,15 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(ApiProblem)
     async def _problem(_request: Request, exc: ApiProblem) -> JSONResponse:
-        return problem_response(
+        response = problem_response(
             exc.status,
             exc.code,
             exc.message,
             [ApiErrorDetail(field=exc.field, reason=exc.message)],
         )
+        if exc.retry_after_sec is not None:
+            response.headers["Retry-After"] = str(exc.retry_after_sec)
+        return response
 
     @app.exception_handler(ForbiddenRoleError)
     async def _forbidden(_request: Request, _exc: ForbiddenRoleError) -> JSONResponse:
