@@ -450,7 +450,7 @@ def test_t13_and_t16_remediation_comparison_and_staleness(tmp_path: Path) -> Non
         snap_before = str(chk_before["snapshot_id"])
 
         rep_before = client.get(f"/api/v1/reports/{snap_before}").json()
-        assert rep_before["summary"]["found_confirmed_count"] == 3
+        assert rep_before["summary"]["found_confirmed_count"] == 4
         assert rep_before["summary"]["verdict"] == OverallVerdict.PATHS_FOUND.value
         assert rep_before["summary"]["green_allowed"] is False
         assert rep_before["recommended_plan"]["stale"] is False
@@ -460,7 +460,7 @@ def test_t13_and_t16_remediation_comparison_and_staleness(tmp_path: Path) -> Non
         # Preview plan (read-only, available to observer as well)
         preview = client.post(
             "/api/v1/plans/preview",
-            json={"snapshot_id": snap_before, "measure_ids": ["M-01", "M-02"]},
+            json={"snapshot_id": snap_before, "measure_ids": ["M-01", "M-03"]},
             headers=OBSERVER_HEADERS,
         )
         assert preview.status_code == 200
@@ -517,7 +517,7 @@ def test_t13_and_t16_remediation_comparison_and_staleness(tmp_path: Path) -> Non
         assert comp.status_code == 200
         comp_data = comp.json()
         assert comp_data["comparable"] is True
-        assert len(comp_data["removed_paths"]) == 3
+        assert len(comp_data["removed_paths"]) == 4
         assert comp_data["added_paths"] == []
         assert comp_data["persisted_paths"] == []
         assert comp_data["verdict"] == OverallVerdict.NO_PATHS_VERIFIED.value

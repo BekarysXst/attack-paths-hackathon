@@ -53,6 +53,28 @@ class LiveState(StrictModel):
     changes_count: int = Field(default=0, ge=0)
 
 
+class DecoyAlarm(StrictModel):
+    """Somebody used a decoy key or carried it to another node."""
+
+    id: str
+    kind: Literal["used", "copied"]
+    decoy_node_id: str
+    seen_node_id: str = Field(description="Узел, который отклонил ключ или на который его унесли")
+    source_node_id: str | None = None
+    source_ip: str | None = None
+    user: str
+    attempts: int = 0
+    first_at: datetime
+    last_at: datetime
+
+
+class DecoyState(StrictModel):
+    """Planted decoy keys and alarms raised by them."""
+
+    planted_node_ids: list[str] = Field(default_factory=list)
+    alarms: list[DecoyAlarm] = Field(default_factory=list)
+
+
 class LabSummaryResponse(StrictModel):
     """Response for GET /api/v1/lab."""
 
@@ -77,6 +99,7 @@ class LabSummaryResponse(StrictModel):
     active_round_id: str | None = None
     operator_code_required: bool = False
     live: LiveState | None = None
+    decoys: DecoyState = Field(default_factory=DecoyState)
 
 
 class CheckCreateRequest(StrictModel):
@@ -141,6 +164,13 @@ class ForesightStrengthening(StrictModel):
     opening_after: int
 
 
+class ForesightChokepoint(StrictModel):
+    """Node that new paths pass through: the right place for a decoy key."""
+
+    node_id: str
+    changes_count: int
+
+
 class ForesightResponse(StrictModel):
     """Response for GET /api/v1/foresight/{snapshot_id} (read-only, computed on a copy)."""
 
@@ -152,6 +182,7 @@ class ForesightResponse(StrictModel):
     opening_count: int
     items: list[ForesightChange]
     strengthening: list[ForesightStrengthening] = Field(default_factory=list)
+    chokepoints: list[ForesightChokepoint] = Field(default_factory=list)
 
 
 class ForesightPathsResponse(StrictModel):
@@ -159,6 +190,18 @@ class ForesightPathsResponse(StrictModel):
 
     change_id: str
     paths: list[AttackPath]
+
+
+class RoundForecastResponse(StrictModel):
+    """Whether the new paths of a jury round were listed before the round began."""
+
+    round_id: str
+    checked_count: int
+    opening_count: int
+    change_id: str | None = Field(
+        default=None, description="Изменение, для которого этот путь был посчитан заранее"
+    )
+    title: str | None = None
 
 
 class ManualFactCreateRequest(StrictModel):
@@ -272,7 +315,7 @@ class AgentReportAckResponse(StrictModel):
     )
 
 
-ActionKind = Literal["measure", "weakness", "undo", "restore"]
+ActionKind = Literal["measure", "weakness", "decoy", "undo", "restore"]
 ActionStatus = Literal["running", "done", "failed"]
 
 

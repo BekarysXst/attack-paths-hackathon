@@ -336,6 +336,21 @@ class Database:
                 (action_id, _to_iso(created_at), payload_json),
             )
 
+    def save_decoys(self, payload_json: str) -> None:
+        """Store the state of the decoy watch."""
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT INTO decoys (id, payload_json) VALUES (1, ?) "
+                "ON CONFLICT (id) DO UPDATE SET payload_json = excluded.payload_json",
+                (payload_json,),
+            )
+
+    def load_decoys(self) -> str | None:
+        """Return the stored state of the decoy watch, if any."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT payload_json FROM decoys WHERE id = 1").fetchone()
+        return str(row["payload_json"]) if row else None
+
     def list_action_payloads(self) -> list[str]:
         """Return stored operator actions, oldest first."""
         with self.connect() as conn:

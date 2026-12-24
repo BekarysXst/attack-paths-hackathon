@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from backend.api.actions import ActionService
+from backend.api.decoys import DecoyWatch
 from backend.api.live import LiveTracker
 from backend.api.ops_runner import OperationsRunnerProtocol
 from backend.api.security import OperatorGate, ProxyTrust
@@ -53,9 +54,11 @@ class AppState:
     gate: OperatorGate = field(init=False)
     proxies: ProxyTrust = field(init=False)
     actions: ActionService = field(init=False)
+    decoys: DecoyWatch = field(init=False)
 
     def __post_init__(self) -> None:
         self.live = LiveTracker(self.db, self.inventory, self.weights)
+        self.decoys = DecoyWatch(self.db, self.inventory)
         self.gate = OperatorGate(self.settings.operator_code)
         self.proxies = ProxyTrust(self.settings.trusted_proxies)
         # Commands from the screen need both locks: the operator code and the node tokens.

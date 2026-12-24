@@ -17,6 +17,7 @@ try:
         bytes_sha256,
         canonical_items_sha256,
         http_get_json,
+        saved_login,
         serve_forever,
     )
 except ImportError:
@@ -25,6 +26,7 @@ except ImportError:
         bytes_sha256,
         canonical_items_sha256,
         http_get_json,
+        saved_login,
         serve_forever,
     )
 
@@ -48,7 +50,9 @@ def perform_backup_and_verify() -> dict[str, Any]:
     """Pull SQL dump from `db`, persist to `/tmp/lab-backups/`, and verify in a temp dir."""
     db_url = get_db_url()
     timeout_sec = get_timeout_sec()
-    status_code, dump_payload = http_get_json(f"{db_url}/dump", timeout_sec=timeout_sec)
+    status_code, dump_payload = http_get_json(
+        f"{db_url}/dump", timeout_sec=timeout_sec, login=saved_login()
+    )
 
     if status_code != 200 or dump_payload.get("status") != "ok":
         raise RuntimeError(str(dump_payload.get("detail", "db_dump_failed")))

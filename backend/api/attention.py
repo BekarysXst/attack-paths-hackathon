@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Iterable, Sequence
+from urllib.parse import urlsplit
 
 from backend.contracts import (
     AttentionItem,
@@ -144,6 +145,77 @@ def _new_account_items(
     return items
 
 
+def _declared_ports(inventory: InventoryConfig) -> set[tuple[str, int]]:
+    """Ports the working operations need; every other listener is news to a human."""
+    declared: set[tuple[str, int]] = set()
+    for operation in inventory.working_operations:
+        declared.update((flow.to_node, flow.port) for flow in operation.required_flows)
+        port = urlsplit(operation.endpoint).port if operation.endpoint else None
+        if port is not None:
+            declared.add((operation.node_id, port))
+    return declared
+
+
+def _new_service_items(inventory: InventoryConfig, facts: Sequence[Fact]) -> list[AttentionItem]:
+    """A listener nobody declared: only a human knows whether it lets anyone in."""
+    declared = _declared_ports(inventory)
+    start = inventory.lab.start.node_id
+    answered = {
+        (f.node_id, f.attributes.get("target_port"))
+        for f in facts
+        if f.fact_type == FactType.SIMULATED_VULN
+    }
+    items: list[AttentionItem] = []
+    for fact in facts:
+        attrs, node_id = fact.attributes, fact.node_id
+        port, zones = attrs.get("port"), attrs.get("zones") or []
+        if (
+            fact.fact_type != FactType.OPEN_PORT
+            or not isinstance(port, int)
+            or not zones
+            or node_id == start
+            or attrs.get("service") == "ssh"
+            or (node_id, port) in declared
+            or (node_id, port) in answered
+        ):
+            continue
+        service = str(attrs.get("service") or "tcp")[:40]
+        items.append(
+            AttentionItem(
+                id=f"att-service-{node_id}-{port}",
+                kind="new_service",
+                node_id=node_id,
+                title=f"На узле {node_id} новая служба: порт {port} ({service})",
+                details=(
+                    f"Порт открыт в сети {', '.join(str(z) for z in zones)}, для работы стенда он "
+                    "не нужен. Приложение не подключается к чужим службам и не знает, требуют ли "
+                    "они пароль. Если служба пускает без пароля или уязвима, может появиться "
+                    "новый путь. Подтверждает это владелец стенда."
+                ),
+                fact_ids=[fact.id],
+                suggested_facts=[
+                    SuggestedFact(
+                        fact_type=FactType.SIMULATED_VULN,
+                        node_id=node_id,
+                        target_node_id=node_id,
+                        subject=f"Служба без пароля {node_id}:{port}",
+                        rationale=(
+                            f"Владелец стенда подтвердил: служба {service} на {node_id}:{port} "
+                            "пускает без пароля"
+                        ),
+                        attributes={
+                            "target_service": service,
+                            "target_port": port,
+                            "grants_access_level": "any",
+                        },
+                        button_label="Да, она пускает без пароля",
+                    )
+                ],
+            )
+        )
+    return items
+
+
 def _unknown_key_items(snapshot: Snapshot, facts: Sequence[Fact]) -> list[AttentionItem]:
     owned = {f.attributes.get("key_id") for f in facts if f.fact_type == FactType.SSH_KEY_IDENTITY}
     by_target: dict[tuple[str, str], list[Fact]] = {}
@@ -208,7 +280,7 @@ def _unknown_sshd_items(ssh_by_node: dict[str, list[Fact]]) -> list[AttentionIte
 
 
 def build_attention_items(inventory: InventoryConfig, snapshot: Snapshot) -> list[AttentionItem]:
-    """List new accounts, keys without an owner and unreadable SSH settings of a snapshot."""
+    """List new accounts, new services, ownerless keys and unreadable SSH settings."""
     facts = [f for f in snapshot.facts if f.status == FactStatus.ACTIVE and f.fresh]
     ssh_by_node: dict[str, list[Fact]] = {}
     for fact in facts:
@@ -216,6 +288,7 @@ def build_attention_items(inventory: InventoryConfig, snapshot: Snapshot) -> lis
             ssh_by_node.setdefault(fact.node_id, []).append(fact)
     return [
         *_new_account_items(inventory, snapshot, facts, ssh_by_node),
+        *_new_service_items(inventory, facts),
         *_unknown_key_items(snapshot, facts),
         *_unknown_sshd_items(ssh_by_node),
     ]

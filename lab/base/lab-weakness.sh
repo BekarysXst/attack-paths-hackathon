@@ -109,7 +109,7 @@ apply_open_key_web() {
   fi
   mkdir -p /run/sshd
   sshd -t
-  if ! listens; then /usr/sbin/sshd; fi
+  if ! listens; then /usr/sbin/sshd -E /var/log/lab-sshd.log; fi
 }
 undo_open_key_web() {
   if [[ -f "$conf/05-jury-web.conf" ]]; then

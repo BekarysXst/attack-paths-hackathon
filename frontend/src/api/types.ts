@@ -417,7 +417,7 @@ export interface SuggestedFact {
 
 export interface AttentionItem {
   id: string;
-  kind: "new_account" | "unknown_key_owner" | "unknown_sshd_config";
+  kind: "new_account" | "new_service" | "unknown_key_owner" | "unknown_sshd_config";
   node_id: string;
   title: string;
   details: string;
@@ -518,6 +518,67 @@ export interface JuryRound {
   verdict_text: string;
 }
 
+// --- Прогноз: что будет после одного изменения ---
+
+export type ForesightKind =
+  | "grant_key"
+  | "copy_key"
+  | "same_password"
+  | "allow_password"
+  | "open_ssh"
+  | "join_network"
+  | "save_access"
+  | "vulnerable_service";
+
+export interface ForesightChange {
+  id: string;
+  kind: ForesightKind;
+  title: string;
+  node_id: string;
+  other_node_id: string | null;
+  verdict: "opens" | "unclear" | "safe";
+  new_paths_count: number;
+  easiest_route: string[];
+  easiest_score: number | null;
+  missing: string[];
+}
+
+export interface ForesightStrengthening {
+  measure_id: string;
+  title: string;
+  opening_after: number;
+}
+
+export interface ForesightChokepoint {
+  node_id: string;
+  changes_count: number;
+}
+
+export interface ForesightResponse {
+  snapshot_id: string;
+  goal_id: string;
+  closed_now: boolean;
+  reliable: boolean;
+  checked_count: number;
+  opening_count: number;
+  items: ForesightChange[];
+  strengthening: ForesightStrengthening[];
+  chokepoints: ForesightChokepoint[];
+}
+
+export interface ForesightPathsResponse {
+  change_id: string;
+  paths: AttackPath[];
+}
+
+export interface RoundForecastResponse {
+  round_id: string;
+  checked_count: number;
+  opening_count: number;
+  change_id: string | null;
+  title: string | null;
+}
+
 // --- API Request / Response payloads ---
 
 export interface LiveState {
@@ -528,6 +589,25 @@ export interface LiveState {
   compared_snapshot_id: string | null;
   changed_since_snapshot: boolean | null;
   changes_count: number;
+}
+
+export interface DecoyAlarm {
+  id: string;
+  /** used — ключом пробовали войти, copied — его нашли на другом узле. */
+  kind: "used" | "copied";
+  decoy_node_id: string;
+  seen_node_id: string;
+  source_node_id: string | null;
+  source_ip: string | null;
+  user: string;
+  attempts: number;
+  first_at: string;
+  last_at: string;
+}
+
+export interface DecoyState {
+  planted_node_ids: string[];
+  alarms: DecoyAlarm[];
 }
 
 export interface LabSummaryResponse {
@@ -552,6 +632,7 @@ export interface LabSummaryResponse {
   active_round_id: string | null;
   operator_code_required?: boolean;
   live?: LiveState | null;
+  decoys?: DecoyState;
 }
 
 export interface CheckCreateRequest {
@@ -653,7 +734,7 @@ export interface SnapshotListResponse {
   items: SnapshotListItem[];
 }
 
-export type ActionKind = "measure" | "weakness" | "undo" | "restore";
+export type ActionKind = "measure" | "weakness" | "decoy" | "undo" | "restore";
 export type ActionStatus = "running" | "done" | "failed";
 
 /** Экран называет, что сделать. Саму команду он не передаёт: её берёт сервер. */

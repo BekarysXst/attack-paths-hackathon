@@ -318,6 +318,19 @@ class ActionService:
                 "weakness", weakness.title, [name], _fresh(weakness.apply), _fresh(weakness.undo)
             )
 
+    def plant_decoy(self, node_id: str) -> LabAction:
+        """Put a key that opens nothing where an intruder would look for one."""
+        if node_id not in self._nodes:
+            raise bad_request("Указанный узел отсутствует в инвентаре стенда", field="target_ids")
+        with self._lock:
+            return self._start(
+                "decoy",
+                f"Положить ключ-приманку на узел {node_id}",
+                [node_id],
+                [Step(node_id=node_id, tool="remediate", args=["plant-decoy"])],
+                [Step(node_id=node_id, tool="remediate", args=["remove-decoy"])],
+            )
+
     def find(self, action_id: str) -> LabAction | None:
         with self._lock:
             record = self._all().get(action_id)
@@ -352,7 +365,7 @@ class ActionService:
             own = [
                 r
                 for r in sorted(self._all().values(), key=lambda r: r.view.created_at, reverse=True)
-                if r.view.kind == "measure" and r.view.can_undo
+                if r.view.kind in ("measure", "decoy") and r.view.can_undo
             ]
             for record in own:
                 rollbacks += _fresh(record.undo_steps, stage=1)

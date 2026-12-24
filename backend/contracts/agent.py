@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, IPvAnyAddress, field_validator, model_validator
 
 from backend.contracts.common import (
     CONTRACT_SCHEMA_VERSION,
@@ -80,7 +80,7 @@ class PublicKeyIdentityReport(StrictModel):
         default=False,
         description="Ключ доступен только администратору узла (например, лежит в /root/.ssh)",
     )
-    origin: Literal["lab_label", "ssh_dir"] = "lab_label"
+    origin: Literal["lab_label", "ssh_dir", "decoy"] = "lab_label"
 
 
 class LocalAccountReport(StrictModel):
@@ -96,6 +96,15 @@ class LocalAccountReport(StrictModel):
             "locked также у записи, которой sshd запрещает вход (AllowUsers, DenyUsers и группы)"
         ),
     )
+
+
+class RejectedKeyReport(StrictModel):
+    """Key that sshd of this node refused, from its own journal; a fingerprint, never a key."""
+
+    key_id: str = Field(pattern=r"^SHA256:[A-Za-z0-9+/]{43}$")
+    user: str = Field(pattern=r"^(?:[A-Za-z0-9_.-]{1,64}|\?)$")
+    source_ip: IPvAnyAddress
+    count: int = Field(ge=1)
 
 
 class PeerReachabilityReport(StrictModel):
@@ -121,6 +130,7 @@ class AgentNodeReport(StrictModel):
     public_key_identities: list[PublicKeyIdentityReport] = Field(default_factory=list)
     local_accounts: list[LocalAccountReport] = Field(default_factory=list)
     peer_reachability: list[PeerReachabilityReport] = Field(default_factory=list)
+    rejected_keys: list[RejectedKeyReport] = Field(default_factory=list, max_length=50)
     mgmt_isolation_ok: bool = True
     mgmt_isolation_notes: str | None = Field(default=None, max_length=256)
 

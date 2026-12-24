@@ -3,7 +3,7 @@
  * В сборку не входит.  node dev/mock-server.mjs [порт] [сценарий]
  *
  * Сценарии: base, carry, bypass, fixed, changed, conditional, incomplete, ops_failed,
- * baseline_failed, empty. Переключение на ходу:
+ * baseline_failed, empty, alarm. Переключение на ходу:
  *   POST /__mock/scenario/<имя>   POST /__mock/code/<код|off>   POST /__mock/down/<мс>
  *   POST /__mock/round/<new_path|no_path>
  */
@@ -21,6 +21,7 @@ const baseLab = load("lab.json");
 const DEV_KEY = "SHA256:UFB2FbWwZylA3F7gA3hkuZj6NK9yxFNtM1QDtEQgbUs";
 
 let scenario = process.argv[3] ?? "base";
+const startedAt = Date.now();
 let operatorCode = null;
 let downUntil = 0;
 let roundMode = "new_path";
@@ -44,6 +45,7 @@ const FIXTURE = {
   fixed: "fixed",
   ops_failed: "fixed",
   conditional: "fixed",
+  alarm: "fixed",
   round_no_path: "fixed",
   round_new_path: "jury",
 };
@@ -51,6 +53,7 @@ const fixtures = Object.fromEntries(
   ["base", "carry", "bypass", "fixed", "jury", "admin"].map((name) => [name, load(`${name}.json`)])
 );
 const previews = load("previews.json");
+const foresight = load("foresight.json");
 const fixtureOf = new Map();
 
 /** Пример меры, построенной по факту снимка: ещё не согласована владельцем. */
@@ -227,6 +230,9 @@ function lab() {
   const latest = order[0] ?? null;
   const silent = scenario === "incomplete" || scenario === "data_incomplete" ? ["app"] : [];
   out.schema_version = "1.1.0";
+  out.decoys = scenario === "alarm"
+    ? { planted_node_ids: ["app"], alarms: [{ id: "alarm-1", kind: "used", decoy_node_id: "app", seen_node_id: "db", source_node_id: "app", source_ip: "172.30.0.14", user: "root", attempts: 1, first_at: iso(startedAt), last_at: iso(startedAt) }] }
+    : { planted_node_ids: [], alarms: [] };
   out.latest_snapshot_id = latest;
   out.latest_complete_snapshot_id = latest;
   out.active_round_id = round && ["running", "awaiting_render"].includes(round.status) ? round.id : null;
@@ -353,6 +359,9 @@ async function handleApi(req, res, url) {
     }
     return send(res, 200, check);
   }
+  if (route === "GET /actions") {
+    return send(res, 200, { enabled: true, items: [], weaknesses: [] });
+  }
   if (route === "GET /snapshots") {
     const goal = url.searchParams.get("goal_id");
     const items = order
@@ -370,6 +379,18 @@ async function handleApi(req, res, url) {
     const report = reports.get(body.snapshot_id);
     if (!report) return fail(res, 404, "not_found", "Снимок не найден");
     return send(res, 200, preview(body.snapshot_id, body.measure_ids));
+  }
+  if ((match = /^GET \/foresight\/([^/]+)(?:\/(.+))?$/.exec(route))) {
+    const report = reports.get(match[1]);
+    if (!report) return fail(res, 404, "not_found", "Снимок не найден");
+    const known = report.confirmed_paths.length === 0 ? foresight.fixed : foresight.base;
+    if (!match[2]) return send(res, 200, { ...known.list, snapshot_id: match[1] });
+    const paths = known.paths[decodeURIComponent(match[2])];
+    return paths ? send(res, 200, { change_id: match[2], paths }) : fail(res, 404, "not_found", "Такого изменения нет в списке для этого снимка");
+  }
+  if (/^GET \/rounds\/.+\/forecast$/.test(route)) {
+    const { checked_count, opening_count } = foresight.fixed.list;
+    return send(res, 200, { round_id: round?.id, checked_count, opening_count, change_id: "grant_key.bak.dev.ops", title: "Разрешить вход с dev на bak по SSH-ключу (ops)" });
   }
   if (route === "GET /comparisons") {
     const a = reports.get(url.searchParams.get("before"));

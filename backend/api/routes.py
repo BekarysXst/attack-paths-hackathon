@@ -35,6 +35,7 @@ from backend.contracts import (
     AgentTaskAck,
     AgentTaskResult,
     AgentTasksResponse,
+    AttackPath,
     CheckCreateRequest,
     CheckRun,
     ComparisonResult,
@@ -55,6 +56,7 @@ from backend.contracts import (
     RemediationMeasureSpec,
     Report,
     Role,
+    RoundForecastResponse,
     RoundShownRequest,
     RoundStartRequest,
     RoundStopRequest,
@@ -66,6 +68,7 @@ from backend.contracts import (
 from backend.plans import (
     check_plan_staleness,
     derive_measures,
+    find_foreseen,
     foresee,
     paths_after_change,
     preview_remediation_plan,
@@ -250,6 +253,8 @@ def _run_action(state: AppState, body: ActionCreateRequest) -> LabAction:
         raise bad_request("Нужно указать одну цель действия", field="target_ids")
     if body.kind == "undo":
         return state.actions.undo(body.target_ids[0])
+    if body.kind == "decoy":
+        return state.actions.plant_decoy(body.target_ids[0])
     return state.actions.apply_weakness(body.target_ids[0])
 
 
@@ -293,6 +298,7 @@ def build_api_router() -> APIRouter:
             active_round_id=active_round.id if active_round else None,
             operator_code_required=state.gate.required,
             live=state.live.live_state(utc_now(), latest_id),
+            decoys=state.decoys.state(),
         )
 
     @router.post("/checks", response_model=CheckRun)
@@ -502,6 +508,31 @@ def build_api_router() -> APIRouter:
             raise not_found("Раунд жюри не найден")
         return present_round(state, jury_round)
 
+    @router.get("/rounds/{round_id}/forecast", response_model=RoundForecastResponse)
+    def get_round_forecast(
+        round_id: str,
+        _role: Role = Depends(get_caller_role),
+        state: AppState = Depends(get_ctx),
+    ) -> RoundForecastResponse:
+        jury_round = state.db.get_round(round_id)
+        if jury_round is None:
+            raise not_found("Раунд жюри не найден")
+        baseline = _require_snapshot(state, jury_round.baseline_snapshot_id)
+        shown: list[AttackPath] = []
+        if jury_round.detected_snapshot_id is not None:
+            report = _report_for(state, _require_snapshot(state, jury_round.detected_snapshot_id))
+            shown = [p for p in report.confirmed_paths if p.id in jury_round.new_path_ids]
+        change, checked, opening = find_foreseen(
+            inventory=state.inventory, weights=state.weights, snapshot=baseline, paths=shown
+        )
+        return RoundForecastResponse(
+            round_id=round_id,
+            checked_count=checked,
+            opening_count=opening,
+            change_id=change.id if change else None,
+            title=change.title if change else None,
+        )
+
     @router.post("/rounds/{round_id}/shown", response_model=JuryRound)
     def mark_round_shown(
         round_id: str,
@@ -593,6 +624,7 @@ def build_api_router() -> APIRouter:
         ack = SnapshotService.ingest_agent_report(
             state.db, state.inventory, body, agent_id_header=x_agent_id
         )
+        state.decoys.observe(body)
         if ack.accepted:  # otherwise a newer report of this node is already stored
             state.notify_report()
             track_round_change(state, source=FactSource.AUTO)

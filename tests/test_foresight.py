@@ -7,12 +7,14 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from test_actions import _snapshot
+from test_actions import OPERATOR, _snapshot
 from test_actions import lab as lab
 
 from backend.api.state import AppState
 from backend.contracts import (
+    AttackPath,
     Fact,
+    FactSource,
     FactType,
     Snapshot,
     SnapshotCompleteness,
@@ -21,7 +23,12 @@ from backend.contracts import (
     load_weights_config,
 )
 from backend.model import evaluate_model
-from backend.plans import apply_measures_to_facts, foresee, paths_after_change
+from backend.plans import (
+    apply_measures_to_facts,
+    find_foreseen,
+    foresee,
+    paths_after_change,
+)
 from backend.plans.foresight import list_changes
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -76,6 +83,62 @@ def test_prediction_equals_what_the_stand_showed_after_the_real_change() -> None
     assert {p.id for p in predicted} == _path_ids(after)
 
 
+def _paths(snapshot: Snapshot, facts: list[Fact] | None = None) -> list[AttackPath]:
+    return evaluate_model(
+        inventory=INVENTORY,
+        weights=WEIGHTS,
+        facts=snapshot.facts if facts is None else facts,
+        goal_id=snapshot.goal_id,
+    ).confirmed_paths
+
+
+def test_real_change_is_found_in_the_list_made_before_it() -> None:
+    before, after = _real("stand_before_web_core"), _real("stand_after_web_core")
+    change, checked, opening = find_foreseen(
+        inventory=INVENTORY, weights=WEIGHTS, snapshot=before, paths=_paths(after)
+    )
+    assert change is not None and change.id == "join_network.web.core"
+    assert checked > opening > 0
+
+
+def test_a_brand_new_key_still_matches_its_prediction(closed: Snapshot) -> None:
+    """The jury makes its own key: the fingerprint is unknown beforehand, the route is not."""
+    fresh = [
+        Fact(
+            id=f"jury-{kind.value}",
+            fact_type=kind,
+            node_id=node,
+            subject="ключ жюри",
+            rationale="проверка",
+            attributes={"key_id": "SHA256:made-by-the-jury", "from_restrictions": []}
+            | ({"target_user": "ops"} if kind == FactType.SSH_KEY_TRUST else {"user": "ops"}),
+            source=FactSource.AUTO,
+            observed_at=closed.completed_at,
+        )
+        for kind, node in ((FactType.SSH_KEY_IDENTITY, "dev"), (FactType.SSH_KEY_TRUST, "bak"))
+    ]
+    opened = _paths(closed, [*closed.facts, *fresh])
+    assert opened
+    change, _, _ = find_foreseen(
+        inventory=INVENTORY, weights=WEIGHTS, snapshot=closed, paths=opened
+    )
+    assert change is not None and change.id == "grant_key.bak.dev.ops"
+
+
+def test_nothing_is_claimed_without_a_match(closed: Snapshot) -> None:
+    none, checked, opening = find_foreseen(
+        inventory=INVENTORY, weights=WEIGHTS, snapshot=closed, paths=[]
+    )
+    assert none is None and checked > opening > 0
+    stranger = _paths(_real("stand_after_web_core"))[0]
+    odd = stranger.actions[0].model_copy(update={"action_id": "never_seen"})
+    foreign = stranger.model_copy(update={"actions": [odd, *stranger.actions[1:]]})
+    change, _, _ = find_foreseen(
+        inventory=INVENTORY, weights=WEIGHTS, snapshot=closed, paths=[foreign]
+    )
+    assert change is None
+
+
 def test_every_verdict_matches_a_full_recalculation(closed: Snapshot) -> None:
     result = foresee(inventory=INVENTORY, weights=WEIGHTS, snapshot=closed)
     verdicts = {i.id: i.verdict for i in result.items}
@@ -128,6 +191,15 @@ def test_api_gives_the_list_and_the_paths(lab: tuple[TestClient, AppState]) -> N
     assert detail.json()["paths"][0]["nodes_involved"] == opening[0]["easiest_route"]
     assert client.get(f"/api/v1/foresight/{snapshot_id}/grant_key.nowhere").status_code == 404
     assert client.get("/api/v1/foresight/snap-none").status_code == 404
+    started = client.post(
+        "/api/v1/rounds", json={"baseline_snapshot_id": snapshot_id}, headers=OPERATOR
+    )
+    assert started.status_code == 200, started.text
+    forecast = client.get(f"/api/v1/rounds/{started.json()['id']}/forecast")
+    assert forecast.status_code == 200, forecast.text
+    assert forecast.json()["change_id"] is None
+    assert forecast.json()["opening_count"] == listed.json()["opening_count"]
+    assert client.get("/api/v1/rounds/round-none/forecast").status_code == 404
 
 
 def test_real_snapshots_hold_no_secrets(closed: Snapshot) -> None:

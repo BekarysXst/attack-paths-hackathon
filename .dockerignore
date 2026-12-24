@@ -1,0 +1,11 @@
+# Секреты, ключи и временное не должны попадать в сборку образов.
+.git
+.env
+.env.*
+.lab-keys
+.venv
+**/__pycache__
+**/node_modules
+frontend/dist
+tests
+docs

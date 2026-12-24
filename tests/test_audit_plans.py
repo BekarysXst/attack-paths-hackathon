@@ -109,13 +109,12 @@ def _preview(lab: Lab, ids: list[str]) -> PlanPreviewResponse:
 
 def test_baseline_plan_closes_the_bypass_that_v1_plan_left() -> None:
     lab = _stand()
-    assert lab.run().found_confirmed_count == 3
+    assert lab.run().found_confirmed_count == 4
 
     old = _preview(lab, ["M-01", "M-02"])
     assert old.forecast.all_paths_eliminated is False
-    bypass = old.residual_paths[0]
-    assert bypass.id in old.forecast.newly_introduced_path_ids
-    step = next(a for a in bypass.actions if a.to_node == "app")
+    fresh = [p for p in old.residual_paths if p.id in old.forecast.newly_introduced_path_ids]
+    step = next(a for p in fresh for a in p.actions if (a.from_node, a.to_node) == ("bak", "app"))
     assert (step.from_node, step.network, step.carried_from_node) == ("bak", "core", "ws")
 
     plan = _solve(lab)

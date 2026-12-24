@@ -1,4 +1,5 @@
 import { Component, ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { DecoyAlarms } from "./components/Decoy";
 import { OperatorCodeDialog } from "./components/OperatorCodeDialog";
 import { RoundStrip } from "./components/RoundTimer";
 import { TopBar } from "./components/TopBar";
@@ -14,14 +15,16 @@ import { MapView } from "./views/MapView";
 import { PathsView } from "./views/PathsView";
 import { PlanView } from "./views/PlanView";
 import { RoundView } from "./views/RoundView";
+import { WhatIfView } from "./views/WhatIfView";
 
 const VIEWS = [
   { id: "paths", label: "Пути" },
   { id: "plan", label: "План" },
   { id: "compare", label: "До и после" },
+  { id: "whatif", label: "Что если" },
   { id: "round", label: "Раунд жюри" },
-  { id: "facts", label: "Факты" },
-  { id: "map", label: "Карта стенда" },
+  { id: "facts", label: "Факты", detail: true },
+  { id: "map", label: "Карта стенда", detail: true },
 ] as const;
 
 export type ViewId = (typeof VIEWS)[number]["id"];
@@ -81,6 +84,7 @@ export function App() {
           <a
             key={v.id}
             href={`#${v.id}`}
+            className={"detail" in v ? "tab-detail" : undefined}
             aria-current={view === v.id ? "page" : undefined}
           >
             {v.label}
@@ -90,6 +94,7 @@ export function App() {
       {roundReading && isRoundActive(roundReading.round) && view !== "round" && (
         <RoundStrip reading={roundReading} store={store} onOpen={openRound} />
       )}
+      <DecoyAlarms store={store} />
       <main id="main" ref={main} tabIndex={-1}>
         {identity.notice && (
           <Notice tone="warn" title={identity.notice} onClose={identity.clearNotice} live="alert" />
@@ -112,9 +117,20 @@ export function App() {
               actions={actions}
               canOperate={identity.canOperate}
               onRefused={onRefused}
+              open={open}
             />
           )}
-          {view === "compare" && <CompareView store={store} canOperate={identity.canOperate} />}
+          {view === "compare" && (
+            <CompareView store={store} canOperate={identity.canOperate} open={open} />
+          )}
+          {view === "whatif" && (
+            <WhatIfView
+              store={store}
+              actions={actions}
+              canOperate={identity.canOperate}
+              open={open}
+            />
+          )}
           {view === "round" && (
             <RoundView
               store={store}

@@ -672,7 +672,7 @@ def _init_env(target: Path) -> dict[str, str]:
         ["bash", str(ROOT / "scripts/init_env.sh")],
         check=True,
         capture_output=True,
-        env={**os.environ, "ENV_FILE": str(target)},
+        env={**os.environ, "ENV_FILE": str(target), "LAB_KEYS_DIR": str(target.parent / "keys")},
     )
     lines = target.read_text(encoding="utf-8").splitlines()
     return dict(line.split("=", 1) for line in lines if line and not line.startswith("#"))
@@ -693,7 +693,7 @@ def test_init_env_creates_and_only_completes(tmp_path: Path) -> None:
     assert second["CUSTOM"] == "1"
     assert second["OPERATOR_CODE"] == "keep-me"
     assert re.fullmatch(r"[0-9a-f]{48}", second["AGENT_TOKEN_WS"])
-    assert len(second) == 9
+    assert len(second) == 11
 
 
 @pytest.fixture

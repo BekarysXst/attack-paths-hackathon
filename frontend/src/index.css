@@ -88,6 +88,9 @@ main > .notice { max-width: 1680px; margin: 0 auto 12px; }
 .tabs a:hover { color: var(--text); background: var(--muted-bg); }
 .tabs a[aria-current] { color: var(--accent); border-bottom-color: var(--accent); }
 
+.tabs .tab-detail { font-weight: 400; color: var(--text-3); }
+.tabs a:not(.tab-detail) + .tab-detail { margin-left: auto; }
+
 /* Общие детали */
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; min-width: 0; }
 .stack { display: grid; gap: 12px; align-content: start; min-width: 0; }
@@ -237,7 +240,9 @@ button.node:hover { border-color: var(--accent); }
 .plan-grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 12px; }
 .measures { display: grid; gap: 12px; }
 .measure { display: grid; gap: 10px; }
-.measure header { display: flex; gap: 12px; }
+.measure header { display: flex; gap: 12px; align-items: start; }
+.measure header > div { flex: 1; min-width: 0; }
+.measure header .btn { flex-shrink: 0; }
 .measure header p { font-size: 15px; color: var(--text-2); margin-top: 4px; }
 .command { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-radius: 6px; background: var(--text); color: #f8fafc; }
 .command code { flex: 1; min-width: 0; font: 15px/1.4 var(--mono); overflow-wrap: anywhere; }
@@ -265,6 +270,33 @@ button.node:hover { border-color: var(--accent); }
 .whatif-path { margin-top: 10px; }
 .whatif-path .diagram { height: 300px; }
 .is-loading { opacity: 0.6; }
+
+/* Что если */
+.foresight-grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(330px, 1fr); gap: 12px; align-items: start; }
+.question { display: grid; gap: 12px; }
+.question-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
+.question .diagram { flex: none; height: 260px; }
+.answer { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border: 1px solid; border-radius: 8px; }
+.answer strong { display: block; font-size: 22px; line-height: 1.2; }
+.answer-ok { background: var(--ok-soft); border-color: var(--ok-line); }
+.answer-warn { background: var(--warn-soft); border-color: var(--warn-line); }
+.answer-danger { background: var(--danger-soft); border-color: var(--danger-line); }
+.verdict-neutral { border-left-color: var(--accent); }
+.dangerous { display: grid; gap: 12px; max-height: 440px; overflow-y: auto; }
+.dangerous ul { display: grid; gap: 4px; margin-top: 4px; }
+.danger-item { width: 100%; padding: 6px 10px; border: 0; border-left: 4px solid var(--line); border-radius: 0 6px 6px 0; background: transparent; font-size: 15px; text-align: left; }
+.danger-item:hover { background: var(--muted-bg); border-left-color: var(--danger); }
+.danger-item[aria-pressed="true"] { background: var(--danger-soft); border-left-color: var(--danger); font-weight: 600; }
+.strengthen { display: grid; gap: 12px; margin-top: 10px; font-size: 15px; }
+.strengthen strong, .strengthen li > span { display: block; }
+
+/* Приманка */
+.alarm { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--danger); color: #fff; }
+.alarm > div { flex: 1; min-width: 0; }
+.alarm strong { display: block; font-size: 22px; line-height: 1.2; }
+.alarm .btn { color: var(--text); }
+.decoy, .decoy-planted { display: grid; gap: 8px; justify-items: start; }
+.decoy .command, .decoy details { width: 100%; }
 
 /* До и после */
 .pick-pair { display: flex; gap: 20px; flex-wrap: wrap; }
@@ -345,7 +377,7 @@ button.node:hover { border-color: var(--accent); }
 }
 
 @media (max-width: 900px) {
-  .main-grid, .plan-grid, .half-grid, .round-grid, .whatif, .intro-steps { grid-template-columns: minmax(0, 1fr); }
+  .main-grid, .plan-grid, .foresight-grid, .question-form, .half-grid, .round-grid, .whatif, .intro-steps { grid-template-columns: minmax(0, 1fr); }
   .verdict { flex-wrap: wrap; }
   .tabs { overflow-x: auto; }
 }

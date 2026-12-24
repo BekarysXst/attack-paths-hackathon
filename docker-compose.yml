@@ -40,7 +40,8 @@ services:
       ENABLE_SSHD: "false"
     volumes:
       - ./lab/nodes/ws:/etc/lab-node:ro
-      - ./lab/nodes/keys:/etc/lab-keys-src:ro
+      - ./.lab-keys/public:/etc/lab-keys-src:ro
+      - ./.lab-keys/ws:/etc/lab-own-key:ro
     networks:
       mgmt:
         ipv4_address: 172.28.0.11
@@ -70,7 +71,8 @@ services:
       APP_URL: http://172.29.0.14:8000
     volumes:
       - ./lab/nodes/web:/etc/lab-node:ro
-      - ./lab/nodes/keys:/etc/lab-keys-src:ro
+      - ./.lab-keys/public:/etc/lab-keys-src:ro
+      - ./.lab-keys/web:/etc/lab-own-key:ro
       - ./lab/services:/opt/lab-services:ro
     networks:
       mgmt:
@@ -101,7 +103,8 @@ services:
       ENABLE_SSHD: "true"
     volumes:
       - ./lab/nodes/dev:/etc/lab-node:ro
-      - ./lab/nodes/keys:/etc/lab-keys-src:ro
+      - ./.lab-keys/public:/etc/lab-keys-src:ro
+      - ./.lab-keys/dev:/etc/lab-own-key:ro
     networks:
       mgmt:
         ipv4_address: 172.28.0.13
@@ -129,9 +132,12 @@ services:
       APP_HOST: 0.0.0.0
       APP_PORT: "8000"
       DB_URL: http://172.30.0.16:5432
+      DB_LOGIN: "app:${LAB_DB_APP_LOGIN:?секреты стенда не созданы, запустите ./scripts/up.sh}"
+      DB_LOGIN_FILE: /home/ops/.config/lab-db-login
     volumes:
       - ./lab/nodes/app:/etc/lab-node:ro
-      - ./lab/nodes/keys:/etc/lab-keys-src:ro
+      - ./.lab-keys/public:/etc/lab-keys-src:ro
+      - ./.lab-keys/app:/etc/lab-own-key:ro
       - ./lab/services:/opt/lab-services:ro
     networks:
       mgmt:
@@ -165,10 +171,13 @@ services:
       BACKUP_HOST: 172.28.0.15
       BACKUP_PORT: "9090"
       DB_URL: http://172.30.0.16:5432
+      DB_LOGIN: "backup:${LAB_DB_BACKUP_LOGIN:?секреты стенда не созданы, запустите ./scripts/up.sh}"
+      DB_LOGIN_FILE: /home/ops/.config/lab-db-login
       BACKUP_DIR: /tmp/lab-backups
     volumes:
       - ./lab/nodes/bak:/etc/lab-node:ro
-      - ./lab/nodes/keys:/etc/lab-keys-src:ro
+      - ./.lab-keys/public:/etc/lab-keys-src:ro
+      - ./.lab-keys/bak:/etc/lab-own-key:ro
       - ./lab/services:/opt/lab-services:ro
     networks:
       mgmt:
@@ -201,9 +210,12 @@ services:
       DB_HOST: 172.30.0.16
       DB_PORT: "5432"
       DB_PATH: /tmp/lab-db/control.sqlite3
+      DB_APP_LOGIN: "${LAB_DB_APP_LOGIN:?секреты стенда не созданы, запустите ./scripts/up.sh}"
+      DB_BACKUP_LOGIN: "${LAB_DB_BACKUP_LOGIN:?секреты стенда не созданы, запустите ./scripts/up.sh}"
     volumes:
       - ./lab/nodes/db:/etc/lab-node:ro
-      - ./lab/nodes/keys:/etc/lab-keys-src:ro
+      - ./.lab-keys/public:/etc/lab-keys-src:ro
+      - ./.lab-keys/db:/etc/lab-own-key:ro
       - ./lab/services:/opt/lab-services:ro
     networks:
       mgmt:

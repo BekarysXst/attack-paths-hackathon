@@ -8,10 +8,11 @@ import { RoundClock } from "../components/RoundTimer";
 import { StandDiagram } from "../components/StandDiagram";
 import { Dialog, Empty, Notice, SourceTag, Tone, ToneIcon } from "../components/ui";
 import type { ActionsStore } from "../hooks/useActions";
+import { useRoundForecast } from "../hooks/useForesight";
 import type { LabStore } from "../hooks/useLab";
 import type { RoundController } from "../hooks/useRoundController";
 import { formatRoundDuration } from "../lib/duration";
-import { countOf, formatTime } from "../lib/format";
+import { countOf, formatTime, shortenIds } from "../lib/format";
 import { decideBaseline, displayablePathIds, isRoundActive } from "../lib/round";
 import { describeChanges, humanize, pathTitle, stepsCount } from "../lib/words";
 
@@ -307,6 +308,7 @@ function RoundPath({
           minHeight={290}
         />
       </div>
+      <Foreseen round={round} />
       <h3 className="new-path-name">{pathTitle(selected, names)}</h3>
       <PathSteps path={selected} names={names} />
       {round.detected_at && (
@@ -316,6 +318,27 @@ function RoundPath({
         </p>
       )}
     </div>
+  );
+}
+
+/** Список опасных изменений составлен по снимку, сделанному до раунда: подогнать его нельзя. */
+function Foreseen({ round }: { round: JuryRound }) {
+  const forecast = useRoundForecast(round.id, round.detected_snapshot_id);
+  if (!forecast) {
+    return null;
+  }
+  if (!forecast.title) {
+    return (
+      <p className="muted">
+        В прогнозе одиночных изменений такого пути не было. Его нашёл обычный поиск.
+      </p>
+    );
+  }
+  return (
+    <Notice tone="accent" title="Этот путь был в нашем прогнозе ещё до раунда">
+      «{shortenIds(forecast.title)}»: одно из {forecast.opening_count} опасных изменений среди{" "}
+      {forecast.checked_count} проверенных.
+    </Notice>
   );
 }
 

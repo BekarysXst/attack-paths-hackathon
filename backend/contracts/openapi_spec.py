@@ -26,6 +26,7 @@ from backend.contracts.api import (
     ManualFactRevokeRequest,
     PlanPreviewRequest,
     PlanPreviewResponse,
+    RoundForecastResponse,
     RoundShownRequest,
     RoundStartRequest,
     RoundStopRequest,
@@ -110,6 +111,14 @@ def build_contract_app() -> FastAPI:
         responses=err_responses,
     )
     def get_foresight_paths(snapshot_id: str, change_id: str) -> Any:  # pragma: no cover
+        raise NotImplementedError
+
+    @app.get(
+        f"{API_PREFIX}/rounds/{{round_id}}/forecast",
+        response_model=RoundForecastResponse,
+        responses=err_responses,
+    )
+    def get_round_forecast(round_id: str) -> Any:  # pragma: no cover
         raise NotImplementedError
 
     @app.get(

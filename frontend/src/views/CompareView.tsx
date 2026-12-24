@@ -10,12 +10,19 @@ import type {
 import { PathSteps } from "../components/PathSteps";
 import { StandDiagram } from "../components/StandDiagram";
 import { Empty, Notice, Tag, Tone, ToneIcon } from "../components/ui";
+import type { ViewId } from "../App";
 import type { LabStore } from "../hooks/useLab";
 import { countOf, formatDateTime, formatSpan, formatTime } from "../lib/format";
 import { pickPair } from "../lib/snapshots";
 import { humanize, operationName, operationStatus, pathTitle, stepsCount } from "../lib/words";
 
-export function CompareView({ store, canOperate }: { store: LabStore; canOperate: boolean }) {
+interface CompareViewProps {
+  store: LabStore;
+  canOperate: boolean;
+  open: (view: ViewId) => void;
+}
+
+export function CompareView({ store, canOperate, open }: CompareViewProps) {
   const { lab, goalId } = store;
   const [items, setItems] = useState<SnapshotListItem[] | null>(null);
   const [picked, setPicked] = useState<{ before: string; after: string } | null>(null);
@@ -97,7 +104,7 @@ export function CompareView({ store, canOperate }: { store: LabStore; canOperate
         {canOperate && (
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn"
             disabled={store.checking}
             onClick={() => void store.runCheck("verification")}
           >
@@ -150,12 +157,20 @@ export function CompareView({ store, canOperate }: { store: LabStore; canOperate
           </ul>
         </Notice>
       )}
-      {result?.comparable && <Outcome result={result} store={store} />}
+      {result?.comparable && <Outcome result={result} store={store} open={open} />}
     </div>
   );
 }
 
-function Outcome({ result, store }: { result: ComparisonResult; store: LabStore }) {
+function Outcome({
+  result,
+  store,
+  open,
+}: {
+  result: ComparisonResult;
+  store: LabStore;
+  open: (view: ViewId) => void;
+}) {
   const { lab, names } = store;
   const was = result.removed_paths.length + result.persisted_paths.length;
   const now = result.added_paths.length + result.persisted_paths.length;
@@ -190,6 +205,12 @@ function Outcome({ result, store }: { result: ComparisonResult; store: LabStore 
           </p>
           <h2>{humanize(result.verdict_text, lab)}</h2>
         </div>
+        {proved && (
+          <button type="button" className="btn btn-primary btn-big" onClick={() => open("whatif")}>
+            Что откроет базу снова?
+            <ArrowRight size={20} aria-hidden="true" />
+          </button>
+        )}
       </section>
 
       <div className="half-grid">

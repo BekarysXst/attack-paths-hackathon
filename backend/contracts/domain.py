@@ -302,7 +302,7 @@ class AttentionItem(StrictModel):
     """Automatically observed oddity that needs a human answer to become a path or not."""
 
     id: str
-    kind: Literal["new_account", "unknown_key_owner", "unknown_sshd_config"]
+    kind: Literal["new_account", "new_service", "unknown_key_owner", "unknown_sshd_config"]
     node_id: str
     title: str
     details: str
