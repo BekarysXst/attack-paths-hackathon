@@ -12,7 +12,7 @@ from backend.api.errors import (
     invalid_field,
     not_found,
 )
-from backend.api.fact_policy import check_manual_fact
+from backend.api.fact_policy import check_manual_fact, check_texts
 from backend.api.publication import assemble_report, not_run_operations
 from backend.api.report_builder import compare_reports
 from backend.api.rounds import (
@@ -202,6 +202,9 @@ def _measures_to_run(state: AppState, body: ActionCreateRequest) -> list[Remedia
     snapshot = _require_snapshot(state, body.snapshot_id)
     if _latest_id_for_plan(state, snapshot.id, snapshot.goal_id) != snapshot.id:
         raise conflict("Стенд изменился после этого плана. Посмотрите обновлённый план")
+    drift = state.live.drift_from(snapshot.id, state.live.observe(utc_now()))
+    if drift is not None and drift.changed:
+        raise conflict("Стенд изменился после этого плана. Дождитесь новой проверки")
     derived = derive_measures(state.inventory, state.catalog, snapshot.facts)
     known = {m.id: m for m in (*derived, *state.catalog.measures)}
     if not known.keys() >= set(body.target_ids):
@@ -221,6 +224,33 @@ def _measures_to_run(state: AppState, body: ActionCreateRequest) -> list[Remedia
     if any(m.needs_owner_approval for m in measures) and not body.owner_approved:
         raise conflict("Сначала получите согласие владельца узла и отметьте это")
     return measures
+
+
+def _require_allowed_in_round(state: AppState, body: ActionCreateRequest) -> None:
+    """Refuse a button that would open old paths itself: the round must count only new changes."""
+    active = state.db.get_active_round()
+    if active is None:
+        return
+    if body.kind == "restore":
+        raise conflict("Идёт раунд. Вернуть стенд можно после его завершения")
+    if body.kind == "undo" and body.target_ids:
+        undone = state.actions.find(body.target_ids[0])
+        if undone is not None and (
+            undone.kind == "measure" or undone.created_at < active.started_at
+        ):
+            raise conflict("Идёт раунд. Отменить это действие можно после его завершения")
+
+
+def _run_action(state: AppState, body: ActionCreateRequest) -> LabAction:
+    if body.kind == "measure":
+        return state.actions.apply_measures(_measures_to_run(state, body))
+    if body.kind == "restore":
+        return state.actions.restore()
+    if len(body.target_ids) != 1:
+        raise bad_request("Нужно указать одну цель действия", field="target_ids")
+    if body.kind == "undo":
+        return state.actions.undo(body.target_ids[0])
+    return state.actions.apply_weakness(body.target_ids[0])
 
 
 def build_api_router() -> APIRouter:
@@ -417,6 +447,10 @@ def build_api_router() -> APIRouter:
         state: AppState = Depends(get_ctx),
     ) -> Fact:
         check_manual_fact(body, state.inventory)
+        if body.supersedes_fact_id is not None:
+            old = state.db.get_manual_fact(body.supersedes_fact_id)
+            if old is not None and old.fact_type != body.fact_type:
+                raise invalid_field("Исправление не меняет категорию факта", field="fact_type")
         created = ManualFactsService.create_manual_fact(state.db, state.inventory, body)
         verb = "Исправлен" if body.supersedes_fact_id else "Создан"
         track_round_change(
@@ -432,6 +466,7 @@ def build_api_router() -> APIRouter:
         _role: Role = Depends(require_operator),
         state: AppState = Depends(get_ctx),
     ) -> Fact:
+        check_texts({"reason": body.reason, "author": body.author})
         revoked = ManualFactsService.revoke_manual_fact(state.db, fact_id, body)
         track_round_change(
             state, source=FactSource.MANUAL, manual_action=f"Отозван ручной факт {revoked.id}"
@@ -502,15 +537,14 @@ def build_api_router() -> APIRouter:
         _role: Role = Depends(require_operator),
         state: AppState = Depends(get_ctx),
     ) -> LabAction:
-        if body.kind == "measure":
-            return state.actions.apply_measures(_measures_to_run(state, body))
-        if body.kind == "restore":
-            return state.actions.restore()
-        if len(body.target_ids) != 1:
-            raise bad_request("Нужно указать одну цель действия", field="target_ids")
-        if body.kind == "undo":
-            return state.actions.undo(body.target_ids[0])
-        return state.actions.apply_weakness(body.target_ids[0])
+        # The lock keeps a round from starting between the check and the command.
+        with state.round_lock:
+            _require_allowed_in_round(state, body)
+            action = _run_action(state, body)
+        track_round_change(
+            state, source=FactSource.AUTO, manual_action=f"Кнопка на экране: {action.title}"
+        )
+        return action
 
     @router.get("/agent/tasks", response_model=AgentTasksResponse)
     def take_agent_tasks(

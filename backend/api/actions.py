@@ -318,6 +318,16 @@ class ActionService:
                 "weakness", weakness.title, [name], _fresh(weakness.apply), _fresh(weakness.undo)
             )
 
+    def find(self, action_id: str) -> LabAction | None:
+        with self._lock:
+            record = self._all().get(action_id)
+            return record.view if record is not None else None
+
+    def busy(self) -> bool:
+        """True while a command is on its way to the nodes."""
+        with self._lock:
+            return self._active() is not None
+
     def undo(self, action_id: str) -> LabAction:
         with self._lock:
             record = self._all().get(action_id)

@@ -68,8 +68,9 @@ class AuthorizedKeyReport(StrictModel):
 class PublicKeyIdentityReport(StrictModel):
     """Key pair present on a node, reported as a SHA256 fingerprint only.
 
-    `origin="lab_label"` — учебная метка /etc/lab-keys/*.pub. `origin="ssh_dir"` — файл ключа в
-    ~/.ssh учебной учётной записи; содержимое закрытого ключа узел не покидает.
+    Файл закрытого ключа лежит в ~/.ssh учётной записи; его содержимое узел не покидает.
+    `origin="lab_label"` — этот ключ выдан узлу стендом (отпечаток есть в /etc/lab-keys),
+    `origin="ssh_dir"` — любой другой, например скопированный.
     """
 
     user: str = Field(min_length=1, max_length=64)
@@ -90,7 +91,10 @@ class LocalAccountReport(StrictModel):
     login_shell: bool = True
     pwd_login: Literal["enabled", "locked", "unknown"] = Field(
         default="unknown",
-        description="Состояние из `passwd -S` (P/L/NP), без чтения /etc/shadow",
+        description=(
+            "Состояние из `passwd -S` (P/L/NP), без чтения /etc/shadow; "
+            "locked также у записи, которой sshd запрещает вход (AllowUsers, DenyUsers и группы)"
+        ),
     )
 
 
