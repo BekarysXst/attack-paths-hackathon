@@ -146,7 +146,7 @@ flowchart LR
 |---|---|
 | Сервер | Python 3.12, FastAPI, Pydantic 2, Uvicorn, PyYAML, httpx, SQLite |
 | Экран | React 18, TypeScript, Vite, three.js, lucide-react, шрифт Onest, nginx |
-| Стенд | Docker Compose, OpenSSH, агент на стандартной библиотеке Python |
+| Стенд | Docker Compose, OpenSSH, агент на Python с одной зависимостью (PyYAML) |
 | Проверки | pytest, ruff, mypy, vitest, свой драйвер Chrome без зависимостей |
 
 **Внешние сервисы:** во время работы не используются.
