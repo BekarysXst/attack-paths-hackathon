@@ -68,8 +68,10 @@ async function juryRound(weakness, label, { confirm = null, onScreen = false } =
     await page.click('Начать', '.round-side button, .intro button');
     await seen('Ждём изменения на стенде', 40_000);
     try {
-      if (onScreen) await weaknessButton(weakness, 'Внести');
-      else jury(weakness);
+      if (onScreen) {
+        await shot('round-buttons');
+        await weaknessButton(weakness, 'Внести');
+      } else jury(weakness);
       const changedAt = Date.now();
       if (confirm) await page.click(confirm, '.attention button');
       await seen('Новый путь показан вовремя', 60_000);
@@ -79,11 +81,13 @@ async function juryRound(weakness, label, { confirm = null, onScreen = false } =
       const server = await page.evaluate("document.querySelector('.round-side').innerText.match(/([\\d.,]+) с при лимите/)?.[1]");
       await shot(`round-${label.replace(/\s+/g, '-')}-${weakness}`);
       rounds.push({ weakness, from: label, new_paths: count, after_change_ms: visibleMs, round_sec: server });
-      return `новых путей ${count}, на экране через ${(visibleMs / 1000).toFixed(1)} с после изменения, раунд ${server} с`;
       if (onScreen) {
         await weaknessButton(weakness, 'Убрать');
         await page.waitFor(`[...document.querySelectorAll('[data-weakness="${weakness}"] button')].some((b) => !b.disabled && b.innerText.includes('Внести'))`, { what: 'слабость убрана' });
+        const { items } = await api('GET', '/actions');
+        if (items[0].kind !== 'undo' || items[0].status !== 'done') throw new Error('отмена не записана в журнал');
       }
+      return `новых путей ${count}, на экране через ${(visibleMs / 1000).toFixed(1)} с после изменения, раунд ${server} с`;
     } finally {
       jury('undo', weakness);
       await cleanUp();
@@ -184,6 +188,7 @@ try {
       }
       await page.click('Согласие получено', 'dialog label');
       await page.click('Выполнить', 'dialog button[type=submit]');
+      await seen('Выполнено на узле bak', 30_000);
       await tab('Пути');
       await seen('База закрыта в пределах проверенной модели', 60_000);
     } finally {

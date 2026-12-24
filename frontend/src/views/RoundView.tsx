@@ -1,5 +1,5 @@
 import { Flag, Play, RefreshCw, Square } from "lucide-react";
-import { useState } from "react";
+import { ReactNode, useState } from "react";
 import type { AttackPath, JuryRound, Report } from "../api/types";
 import { WeaknessPanel } from "../components/Actions";
 import { AttentionList } from "../components/AttentionList";
@@ -31,6 +31,9 @@ export function RoundView({ store, actions, controller, canOperate, onRefused }:
   }
   const round = roundReading?.round ?? null;
   const active = isRoundActive(round);
+  const weaknesses = canOperate ? <WeaknessPanel actions={actions} /> : null;
+  // Пока пути нет, кнопки нужны под рукой; потом главное место занимает найденный путь.
+  const waiting = round?.status === "running" && round.new_path_ids.length === 0;
 
   return (
     <div className="screen">
@@ -72,10 +75,15 @@ export function RoundView({ store, actions, controller, canOperate, onRefused }:
                   onRefused={onRefused}
                 />
               )}
-              <RoundPath round={round} report={controller.report} store={store} />
+              <RoundPath
+                round={round}
+                report={controller.report}
+                store={store}
+                controls={waiting ? weaknesses : null}
+              />
             </section>
           </div>
-          {canOperate && <WeaknessPanel actions={actions} />}
+          {!waiting && weaknesses}
         </>
       )}
       {stopping && round && (
@@ -234,10 +242,12 @@ function RoundPath({
   round,
   report,
   store,
+  controls,
 }: {
   round: JuryRound;
   report: Report | null;
   store: LabStore;
+  controls: ReactNode;
 }) {
   const { lab, names } = store;
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -251,6 +261,7 @@ function RoundPath({
     return (
       <>
         <NoPathYet round={round} store={store} />
+        {controls}
         <StandDiagram
           lab={lab}
           names={names}

@@ -255,7 +255,7 @@ button.node:hover { border-color: var(--accent); }
 .journal li, .weaknesses li { display: flex; align-items: center; gap: 10px; }
 .journal li > div, .weaknesses li > div { flex: 1; min-width: 0; }
 .journal strong, .journal span, .weaknesses strong, .weaknesses span { display: block; }
-.weaknesses { grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 10px 28px; margin-top: 10px; }
+.weaknesses { grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 10px 24px; margin-top: 10px; }
 .rejected { display: grid; gap: 10px; margin-top: 10px; font-size: 15px; }
 .rejected li { display: flex; gap: 8px; }
 .rejected strong, .rejected span { display: block; }
