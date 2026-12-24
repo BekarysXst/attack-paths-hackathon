@@ -1,10 +1,10 @@
 import { ArrowRight, ShieldPlus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import type { ForesightChange, ForesightKind, ForesightResponse } from "../api/types";
+import type { AttackPath, ForesightChange, ForesightKind, ForesightResponse } from "../api/types";
 import type { ViewId } from "../App";
 import { DecoyPanel } from "../components/Decoy";
 import { Dock } from "../components/Dock";
-import { PathSteps } from "../components/PathSteps";
+import { PathList } from "../components/PathList";
 import { Command, Empty, Notice, ToneIcon } from "../components/ui";
 import { Verdict } from "../components/Verdict";
 import type { ActionsStore } from "../hooks/useActions";
@@ -13,7 +13,7 @@ import { useForesight, useForesightPaths } from "../hooks/useForesight";
 import { answerFor, CHANGE_KINDS, foresightHeadline, openingGroups } from "../lib/foresight";
 import { countOf } from "../lib/format";
 import type { ShieldSpec } from "../lib/stageScene";
-import { humanize, measuresById, pathTitle } from "../lib/words";
+import { humanize, measuresById } from "../lib/words";
 import { OnStage } from "../scene/stage";
 
 interface WhatIfViewProps {
@@ -135,7 +135,13 @@ function Question({
   );
   const opens = change.verdict === "opens";
   const paths = useForesightPaths(opens ? foresight.snapshot_id : null, change.id);
-  const first = paths.data?.[0] ?? null;
+  const found = opens ? (paths.data ?? []) : [];
+  const [selectedId, setSelectedId] = useState<string | null | undefined>(undefined);
+  useEffect(() => setSelectedId(undefined), [change.id]);
+  // Сначала показан самый лёгкий путь, дальше выбирает человек.
+  const selected =
+    selectedId === undefined ? (found[0] ?? null) : (found.find((p) => p.id === selectedId) ?? null);
+  const numberOf = (path: AttackPath) => found.indexOf(path) + 1;
   const answer = answerFor(change, foresight.closed_now);
   if (!lab) {
     return null;
@@ -184,9 +190,11 @@ function Question({
       </div>
       {paths.error && <Notice tone="danger" title={paths.error} />}
       <OnStage
-        paths={opens ? (paths.data ?? []) : []}
-        selectedId={opens ? (first?.id ?? null) : null}
-        freshIds={first ? [first.id] : []}
+        paths={found}
+        selectedId={selected?.id ?? null}
+        freshIds={found.slice(0, 1).map((p) => p.id)}
+        numberOf={numberOf}
+        onSelect={setSelectedId}
         coverage={lab.live?.node_coverage ?? report?.snapshot.node_coverage ?? []}
         mode={opens ? "open" : change.verdict === "unclear" ? "warn" : foresight.closed_now ? "closed" : "idle"}
         shields={shields}
@@ -201,11 +209,21 @@ function Question({
               : "Новых путей к базе это не даёт"}
         </p>
       </Dock>
-      {opens && first && (
-        <div className="path-story path-list" style={{ "--c": "#ff3b2e" } as React.CSSProperties}>
-          <h3>{pathTitle(first, names)}</h3>
-          <PathSteps path={first} names={names} />
-        </div>
+      {opens && found.length > 0 && (
+        <>
+          <PathList
+            paths={found}
+            names={names}
+            selectedId={selected?.id ?? null}
+            onSelect={setSelectedId}
+            numberOf={numberOf}
+          />
+          {found.length < change.new_paths_count && (
+            <p className="muted">
+              Показано {found.length} из {change.new_paths_count}.
+            </p>
+          )}
+        </>
       )}
     </section>
   );

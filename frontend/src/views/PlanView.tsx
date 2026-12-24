@@ -93,7 +93,11 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
     <div className="screen">
       <Verdict
         tone={count > 0 ? "accent" : verdict.tone}
-        eyebrow="План исправлений"
+        eyebrow={
+          report.snapshot.completeness === "complete"
+            ? "План исправлений"
+            : `Предварительно, данные неполные. ${store.freshness.kind === "nodes_silent" ? store.freshness.detail : ""}`
+        }
         headline={
           count > 0
             ? `Базу ${plural(count, "закроет", "закроют", "закроют")} ${countOf(count, "правка", "правки", "правок")}`

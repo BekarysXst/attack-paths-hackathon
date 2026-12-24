@@ -275,7 +275,7 @@ function RoundPath({
   controls: ReactNode;
 }) {
   const { lab, names } = store;
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null | undefined>(undefined);
   if (!lab) {
     return null;
   }
@@ -299,7 +299,7 @@ function RoundPath({
 
   const numberOf = (path: AttackPath) => paths.indexOf(path) + 1;
   // Единственный путь раскрываем сразу; среди нескольких выбирает человек.
-  const shownId = selectedId ?? (paths.length === 1 ? paths[0].id : null);
+  const shownId = selectedId === undefined && paths.length === 1 ? paths[0].id : (selectedId ?? null);
   return (
     <section className="panel new-paths">
       <h2 className="new-path-title">

@@ -14,7 +14,7 @@ interface PathListProps {
   numberOf: (path: AttackPath) => number;
   /** Условные пути: другой цвет и слово. */
   tentative?: boolean;
-  /** Закрытые пути: зачёркнуты, не раскрываются. */
+  /** Закрытые пути: зачёркнуты и с галочкой, но шаги посмотреть можно. */
   closed?: boolean;
   badge?: (path: AttackPath) => ReactNode;
   extra?: (path: AttackPath) => ReactNode;
@@ -38,16 +38,15 @@ export function PathList({
     <ul className={`path-list ${closed ? "path-list-closed" : ""}`}>
       {paths.map((path) => {
         const number = numberOf(path);
-        const open = !closed && path.id === selectedId;
-        const color = closed ? "#8f89a5" : tentative ? TENTATIVE_COLOR : lineColor(number);
+        const open = path.id === selectedId;
+        const color = closed ? "#0fae6b" : tentative ? TENTATIVE_COLOR : lineColor(number);
         return (
           <li key={path.id} style={{ "--c": color } as React.CSSProperties}>
             <button
               type="button"
               className="path-row"
               {...rowProps?.(path)}
-              disabled={closed}
-              aria-expanded={closed ? undefined : open}
+              aria-expanded={open}
               onClick={() => onSelect(open ? null : path.id)}
             >
               <span className="ball" aria-hidden="true">

@@ -101,13 +101,18 @@ main:focus { outline: none; }
 main.side { position: fixed; z-index: 2; left: 0; top: 74px; bottom: 0; width: calc(var(--side) + 30px); padding: 6px 42px 28px 20px; overflow-y: auto; scrollbar-width: none; pointer-events: none; }
 main.side > *, main.side .screen > * { pointer-events: auto; }
 main.side > .screen { pointer-events: none; }
-main.sheet { position: fixed; z-index: 2; inset: 74px 0 0; padding: 10px 28px 28px; overflow-y: auto; }
+main.sheet { position: fixed; z-index: 2; inset: calc(74px + var(--drop, 0px)) 0 0; padding: 10px 28px 28px; overflow-y: auto; }
 .screen { display: flex; flex-direction: column; gap: 14px; margin: 0 auto; }
 .sheet .screen { max-width: 1500px; }
 .side > .notice { margin-bottom: 14px; }
 .sheet > .notice { max-width: 1500px; margin: 0 auto 14px; }
 .alerts { position: fixed; z-index: 5; left: var(--side); right: 20px; top: 78px; display: grid; justify-items: center; gap: 10px; pointer-events: none; }
 .alerts > * { pointer-events: auto; max-width: 860px; }
+
+/* Полоса раунда и тревога сдвигают то, что под ними, а не закрывают. */
+.shell:has(.round-strip) { --drop: 66px; }
+.shell:has(.alarm) { --drop: 150px; }
+.shell:has(.round-strip):has(.alarm) { --drop: 212px; }
 
 /* Сцена */
 .stage-wrap[hidden] { display: none; }
@@ -138,7 +143,7 @@ main.sheet { position: fixed; z-index: 2; inset: 74px 0 0; padding: 10px 28px 28
 #dock-slot[hidden] { display: none; }
 .caption { max-width: 620px; padding: 12px 22px; border-radius: 22px; background: var(--text); color: #fff; font-size: 18px; font-weight: 600; line-height: 1.3; box-shadow: var(--lift); text-wrap: balance; }
 .caption small { display: block; font-size: 14.5px; font-weight: 500; color: #cfc9e6; }
-.node-card { position: fixed; z-index: 3; right: 20px; top: 78px; width: 310px; max-height: calc(100vh - 170px); overflow-y: auto; display: grid; gap: 8px; font-size: 15px; animation: pop 0.3s cubic-bezier(0.3, 1.5, 0.5, 1); }
+.node-card { position: fixed; z-index: 3; right: 20px; top: calc(78px + var(--drop, 0px)); width: 310px; max-height: calc(100vh - 170px - var(--drop, 0px)); overflow-y: auto; display: grid; gap: 8px; font-size: 15px; animation: pop 0.3s cubic-bezier(0.3, 1.5, 0.5, 1); }
 .node-card h2 { padding-right: 36px; }
 .node-card-close { position: absolute; right: 12px; top: 12px; }
 @keyframes pop { from { opacity: 0; transform: translateY(12px) scale(0.96); } }
@@ -242,8 +247,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 600; paddi
 /* Список путей: номер и цвет как у линии на сцене. */
 .path-list { margin: 8px -10px 0; }
 .path-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 12px; align-items: center; width: 100%; padding: 9px 10px; border: 0; border-radius: 18px; background: none; text-align: left; transition: background 0.15s; }
-.path-row:hover:not(:disabled), .path-row[aria-expanded="true"] { background: var(--muted-bg); }
-.path-row:disabled { opacity: 1; cursor: default; }
+.path-row:hover, .path-row[aria-expanded="true"] { background: var(--muted-bg); }
 .path-row strong { display: block; font-size: 16.5px; line-height: 1.22; }
 .path-row small { font-size: 14.5px; color: var(--text-3); }
 .path-list-closed strong { color: var(--text-3); text-decoration: line-through; }
@@ -443,8 +447,10 @@ button.node:hover { border-color: var(--accent); }
 @media (min-width: 1700px) and (min-height: 900px) {
   :root { --side: 560px; }
   .topbar, main > *, .dock > *, .node-card, .alerts > *, .dialog-inner, .stage-switch { zoom: 1.2; }
-  main.side, main.sheet { top: 92px; }
-  .alerts, .node-card { top: 96px; }
+  main.side { top: 92px; }
+  main.sheet { top: calc(92px + var(--drop, 0px) * 1.2); }
+  .alerts { top: 96px; }
+  .node-card { top: calc(80px + var(--drop, 0px)); max-height: calc(78vh - 120px - var(--drop, 0px)); }
   .overlay .tag b { font-size: 20px; }
   .overlay .tag small { font-size: 16.5px; }
   .num { width: 46px; height: 46px; font-size: 20px; }

@@ -254,6 +254,7 @@ function Outcome({
                 </Tag>
                 <PathList
                   paths={group}
+                  closed={groupTone === "ok"}
                   names={names}
                   selectedId={selectedId}
                   onSelect={select}

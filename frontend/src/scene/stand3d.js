@@ -319,8 +319,8 @@ export function createStand(host, { nodes, onPick, onHover = () => {}, onLost = 
     settled = true;
     cur.yaw += (base.yaw + drag.yaw - cur.yaw) * k;
     cur.pitch += (base.pitch + drag.pitch - cur.pitch) * k;
-    cur.dist += (base.dist - (play ? 3 : 0) - cur.dist) * k;
-    const aim = play ? V(ghost.position.x * 0.35, 0.2, ghost.position.z * 0.35) : look;
+    cur.dist += (base.dist - cur.dist) * k;
+    const aim = play ? V(look.x + ghost.position.x * 0.06, look.y, look.z + ghost.position.z * 0.06) : look;
     lookAt.lerp(aim, k);
     camera.position.set(lookAt.x + Math.sin(cur.yaw) * Math.cos(cur.pitch) * cur.dist, lookAt.y + Math.sin(cur.pitch) * cur.dist, lookAt.z + Math.cos(cur.yaw) * Math.cos(cur.pitch) * cur.dist);
     camera.lookAt(lookAt);
