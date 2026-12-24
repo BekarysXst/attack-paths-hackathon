@@ -1,5 +1,5 @@
 import { ChevronDown, RefreshCw } from "lucide-react";
-import type { ReactNode } from "react";
+import { ReactNode, useEffect, useRef } from "react";
 import type { CheckRun } from "../api/types";
 import type { Identity } from "../hooks/useIdentity";
 import type { LabStore } from "../hooks/useLab";
@@ -56,6 +56,21 @@ interface TopBarProps {
 export function TopBar({ store, identity, children }: TopBarProps) {
   const { lab, freshness, checking, check, names, goalId } = store;
   const roundActive = isRoundActive(store.roundReading?.round ?? null);
+  const menu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const close = (event: Event) => {
+      const outside = event instanceof KeyboardEvent ? event.key === "Escape" : !menu.current?.contains(event.target as Node);
+      if (menu.current?.open && outside) {
+        menu.current.open = false;
+      }
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, []);
   return (
     <header className="topbar">
       <div className="brand">
@@ -65,7 +80,7 @@ export function TopBar({ store, identity, children }: TopBarProps) {
       {children}
       <div className="topbar-actions">
         {lab?.mode === "demo" && <span className="tag tag-warn">Демо-данные</span>}
-        <details className="fresh-menu">
+        <details className="fresh-menu" ref={menu}>
           <summary className={`fresh fresh-${freshness.tone}`} title={freshness.title}>
             {checking ? (
               <RefreshCw size={18} className="spin" aria-hidden="true" />

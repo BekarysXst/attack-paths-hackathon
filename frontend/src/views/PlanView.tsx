@@ -15,6 +15,7 @@ import { runnableMeasures } from "../lib/actions";
 import { savedAuthor } from "../lib/author";
 import { countOf, joinNumbers, plural } from "../lib/format";
 import { factsToRevoke } from "../lib/planFacts";
+import { describeVerdict } from "../lib/verdict";
 import {
   humanize,
   manualInstruction,
@@ -68,18 +69,21 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
 
   // На сцене то же, что в расчёте: щиты выбранных правок и пути, которые при них останутся.
   const known = report.confirmed_paths;
+  // Пока расчёта нет или он не удался, показываем известные пути: обещать нечего.
+  const counted = !chosen || chosen.length === 0 || preview.data !== null;
   const residual = !chosen
     ? current.length > 0
       ? []
       : known
     : chosen.length === 0
       ? known
-      : (preview.data?.residual_paths ?? []);
+      : (preview.data?.residual_paths ?? known);
+  const verdict = describeVerdict(report, store.freshness, lab);
   const surfaced = new Set(preview.data?.forecast.newly_introduced_path_ids ?? []);
   const residualIds = new Set(residual.map((p) => p.id));
   const numberOf = (path: AttackPath) =>
     numbers.get(path.id) ?? known.length + 1 + residual.filter((p) => !numbers.has(p.id)).indexOf(path);
-  const shields = current.flatMap((id) => {
+  const shields = (counted ? current : []).flatMap((id) => {
     const measure = measuresById(report).get(id);
     return measure ? [{ id, node: measure.target_node }] : [];
   });
@@ -88,19 +92,23 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
   return (
     <div className="screen">
       <Verdict
-        tone={count > 0 ? "accent" : known.length === 0 ? "ok" : "danger"}
+        tone={count > 0 ? "accent" : verdict.tone}
         eyebrow="План исправлений"
         headline={
           count > 0
             ? `Базу ${plural(count, "закроет", "закроют", "закроют")} ${countOf(count, "правка", "правки", "правок")}`
-            : known.length === 0
-              ? "Исправлять нечего"
-              : "Безопасного плана нет"
+            : known.length > 0
+              ? "Безопасного плана нет"
+              : verdict.tone === "ok"
+                ? "Исправлять нечего"
+                : "Плана пока нет"
         }
         detail={
           count > 0
             ? "Без вашего решения ничего не выполняется. После правок стенд проверится заново."
-            : undefined
+            : verdict.tone === "ok"
+              ? "Подтверждённых путей до базы нет."
+              : `${verdict.eyebrow}. ${verdict.headline}.`
         }
       >
         {actions.enabled && runnable.length > 0 && (
@@ -173,7 +181,7 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
               <Empty
                 title={
                   report.confirmed_paths.length === 0
-                    ? "Подтверждённых путей нет, исправлять нечего"
+                    ? "Подтверждённых путей нет"
                     : "Плана, который не ломает сервисы, не найдено"
                 }
               >
@@ -282,14 +290,22 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
         paths={residual}
         selectedId={selectedId}
         coverage={lab.live?.node_coverage ?? report.snapshot.node_coverage}
-        mode={residual.length > 0 ? "open" : known.length === 0 ? "closed" : "idle"}
+        mode={
+          residual.length > 0
+            ? "open"
+            : known.length > 0
+              ? "idle"
+              : verdict.tone === "ok"
+                ? "closed"
+                : "warn"
+        }
         cut={known.filter((p) => !residualIds.has(p.id))}
         shields={shields}
         freshIds={[...surfaced]}
         numberOf={numberOf}
         onSelect={setSelectedId}
       />
-      {known.length > 0 && !(chosen && preview.loading) && (
+      {known.length > 0 && counted && !preview.loading && !preview.error && (
         <Dock>
           <p className="caption">
             <small>{chosen ? "Расчёт для вашего набора" : "Расчёт, на стенде пока ничего не менялось"}</small>

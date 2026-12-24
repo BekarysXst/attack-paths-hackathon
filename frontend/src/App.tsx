@@ -1,5 +1,5 @@
 import { Component, ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { DecoyAlarms } from "./components/Decoy";
+import { DecoyAlarms, useDecoyAlarms } from "./components/Decoy";
 import { OperatorCodeDialog } from "./components/OperatorCodeDialog";
 import { RoundStrip } from "./components/RoundTimer";
 import { Stage } from "./components/Stage";
@@ -74,6 +74,7 @@ export function App() {
   }, [view]);
 
   const { roundReading } = store;
+  const decoy = useDecoyAlarms(store);
   // «Факты» и «Карта» — справочные листы, остальные экраны лежат поверх общей сцены.
   const sheet = view === "facts" || view === "map";
   return (
@@ -81,7 +82,7 @@ export function App() {
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); main.current?.focus(); }}>
         К содержимому
       </a>
-      <Stage store={store} view={view} hidden={sheet} />
+      <Stage store={store} view={view} hidden={sheet} alarm={decoy.alarms.length > 0} />
       <TopBar store={store} identity={identity}>
         <nav className="tabs" aria-label="Разделы">
           {VIEWS.map((v) => (
@@ -100,7 +101,7 @@ export function App() {
       {roundReading && isRoundActive(roundReading.round) && view !== "round" && (
         <RoundStrip reading={roundReading} store={store} onOpen={openRound} />
       )}
-      <DecoyAlarms store={store} />
+      <DecoyAlarms store={store} alarms={decoy.alarms} onClose={decoy.close} />
       </div>
       <main id="main" ref={main} tabIndex={-1} className={sheet ? "sheet" : "side"}>
         {identity.notice && (

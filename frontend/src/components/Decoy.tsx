@@ -1,6 +1,6 @@
 import { BellRing, Fish, RefreshCw } from "lucide-react";
 import { useState } from "react";
-import type { ForesightChokepoint } from "../api/types";
+import type { DecoyAlarm, ForesightChokepoint } from "../api/types";
 import type { ActionsStore } from "../hooks/useActions";
 import type { LabStore } from "../hooks/useLab";
 import { alarmKey, alarmText, alarmTitle, tryDecoyCommand } from "../lib/decoy";
@@ -8,9 +8,21 @@ import { countOf, formatTime } from "../lib/format";
 import { Command, Notice } from "./ui";
 
 /** Тревога видна на любой вкладке: приманку без дурного умысла не трогают. */
-export function DecoyAlarms({ store }: { store: LabStore }) {
+export function useDecoyAlarms(store: LabStore) {
   const [closed, setClosed] = useState<string[]>([]);
   const alarms = (store.lab?.decoys?.alarms ?? []).filter((a) => !closed.includes(alarmKey(a)));
+  return { alarms, close: () => setClosed((ids) => [...ids, ...alarms.map(alarmKey)]) };
+}
+
+export function DecoyAlarms({
+  store,
+  alarms,
+  onClose,
+}: {
+  store: LabStore;
+  alarms: DecoyAlarm[];
+  onClose: () => void;
+}) {
   const [latest, ...rest] = alarms;
   if (!latest) {
     return null;
@@ -28,7 +40,7 @@ export function DecoyAlarms({ store }: { store: LabStore }) {
       <button
         type="button"
         className="btn"
-        onClick={() => setClosed((ids) => [...ids, ...alarms.map(alarmKey)])}
+        onClick={onClose}
       >
         Понятно
       </button>

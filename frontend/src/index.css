@@ -124,6 +124,9 @@ main.sheet { position: fixed; z-index: 2; inset: 74px 0 0; padding: 10px 28px 28
 .overlay .tag.silent { background: var(--warn-soft); color: var(--warn); box-shadow: 0 0 0 3px #f0a400, var(--lift); }
 .overlay .tag:hover small, .overlay .tag.hot small { color: #ffe3de; }
 .overlay .tag.silent small { color: var(--warn); font-weight: 700; }
+.overlay.tight .tag { padding: 4px 9px; }
+.overlay.tight .tag b { font-size: 13.5px; }
+.overlay.tight .tag small { display: none; }
 .num { width: 38px; height: 38px; padding: 0; border: 0; border-radius: 50%; background: radial-gradient(circle at 35% 28%, color-mix(in srgb, var(--c), #fff 38%), var(--c) 58%); color: #fff; font: 800 17px/1 var(--display); text-align: center; text-shadow: 0 1px 2px #0005; box-shadow: 0 0 0 4px #fff, 0 8px 14px #2a1b4a55; transition: opacity 0.3s, box-shadow 0.2s; }
 .num:hover { box-shadow: 0 0 0 7px #fff, 0 10px 18px #2a1b4a66; }
 .num.dim { opacity: 0.25; }
@@ -427,6 +430,13 @@ button.node:hover { border-color: var(--accent); }
   .fresh strong { max-width: 130px; }
   .tabs a { padding: 0 11px; font-size: 15px; }
   .switch button { padding: 0 10px; }
+}
+@media (max-width: 1180px) {
+  .topbar { gap: 8px; }
+  .topbar-actions { gap: 6px; }
+  .tabs a { padding: 0 9px; font-size: 14.5px; }
+  .fresh { padding: 0 10px; }
+  .fresh strong { max-width: 84px; }
 }
 
 /* Проектор и большой экран читают издалека: увеличиваем панели, сцена растёт сама. */

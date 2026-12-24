@@ -20,7 +20,18 @@ import { StandDiagram } from "./StandDiagram";
 const WIDE = 900;
 
 /** Общая сцена под всеми экранами: макет стенда, карточка узла и проигрывание атаки. */
-export function Stage({ store, view, hidden }: { store: LabStore; view: string; hidden: boolean }) {
+export function Stage({
+  store,
+  view,
+  hidden,
+  alarm,
+}: {
+  store: LabStore;
+  view: string;
+  hidden: boolean;
+  /** Тревога открыта на экране: сцена мигает красным и уступает ей место сверху. */
+  alarm: boolean;
+}) {
   const { lab, names } = store;
   const requested = useStageInput();
   const { report } = store;
@@ -96,7 +107,6 @@ export function Stage({ store, view, hidden }: { store: LabStore; view: string; 
     };
   }, [layout, flat, setFlat]);
 
-  const alarm = (lab?.decoys?.alarms.length ?? 0) > 0;
   const decoy = lab?.decoys?.planted_node_ids[0] ?? null;
   const wide = width > WIDE;
   useEffect(() => {
@@ -118,7 +128,7 @@ export function Stage({ store, view, hidden }: { store: LabStore; view: string; 
       open: nodeId,
       inset: wide && panel ? panel.right - 30 : 0,
       insetRight: wide && nodeId ? 330 : 0,
-      top: wide ? 60 : 0,
+      top: !wide ? 0 : alarm ? 190 : 60,
     });
     // Отметка о показе нового пути в раунде уходит только после этого места.
     host.current?.toggleAttribute("data-round-drawing", input.round === true);
@@ -134,6 +144,16 @@ export function Stage({ store, view, hidden }: { store: LabStore; view: string; 
     setStep(-1);
   }, [input.selectedId, view]);
   useEffect(() => setNodeId(null), [view]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !document.querySelector("dialog[open]")) {
+        setNodeId(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const play = () => {
     setNodeId(null);

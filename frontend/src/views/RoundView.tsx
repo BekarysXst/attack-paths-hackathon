@@ -298,6 +298,8 @@ function RoundPath({
   }
 
   const numberOf = (path: AttackPath) => paths.indexOf(path) + 1;
+  // Единственный путь раскрываем сразу; среди нескольких выбирает человек.
+  const shownId = selectedId ?? (paths.length === 1 ? paths[0].id : null);
   return (
     <section className="panel new-paths">
       <h2 className="new-path-title">
@@ -308,7 +310,7 @@ function RoundPath({
       <PathList
         paths={paths}
         names={names}
-        selectedId={selectedId}
+        selectedId={shownId}
         onSelect={setSelectedId}
         numberOf={numberOf}
         rowProps={(path) => ({ "data-round-path-id": path.id })}
@@ -316,7 +318,7 @@ function RoundPath({
       <OnStage
         round
         paths={paths}
-        selectedId={selectedId}
+        selectedId={shownId}
         coverage={lab.live?.node_coverage ?? []}
         mode="open"
         numberOf={numberOf}

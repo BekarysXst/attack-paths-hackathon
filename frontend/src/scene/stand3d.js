@@ -177,13 +177,15 @@ export function createStand(host, { nodes, onPick, onHover = () => {}, onLost = 
       });
       if (!l.cut && !l.tentative && !still) for (let i = 0; i < hops.length * 2; i += 1) { const s = new THREE.Mesh(new THREE.SphereGeometry(0.155, 18, 18), glow('#ffffff', 0.9)); item.group.add(s); item.beads.push(s); }
       if (!l.cut) {
-        const c = item.edges[0].curve, taken = [...Object.values(N).flatMap((n) => [V(n.x, 0, n.z), V(n.x, 0, n.z + n.half + 0.6)]), ...lines.filter((x) => x.badgeAt).map((x) => x.badgeAt)];
-        const room = (k) => { const q = c.getPoint(k); return Math.min(...taken.map((o) => Math.hypot(o.x - q.x, (o.z - q.z) * 0.9))) - Math.abs(k - 0.45) * 0.5; };
-        const spot = [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8].reduce((a, k) => (room(k) > room(a) ? k : a));
+        // Кружок ставим на самое свободное место линии: подальше от узлов, подписей и других кружков.
+        const taken = [...Object.values(N).flatMap((n) => [V(n.x, 0, n.z), V(n.x, 0, n.z + n.half + 0.6)]), ...lines.filter((x) => x.badgeAt).map((x) => x.badgeAt)];
+        const room = ([e, k]) => { const q = e.curve.getPoint(k); return Math.min(...taken.map((o) => Math.hypot(o.x - q.x, (o.z - q.z) * 0.9))) - item.edges.indexOf(e) * 0.12; };
+        const places = item.edges.flatMap((e) => [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8].map((k) => [e, k]));
+        const [home, spot] = places.reduce((a, p) => (room(p) > room(a) ? p : a));
         const badge = document.createElement('button');
         badge.type = 'button'; badge.className = 'num'; badge.textContent = l.label; badge.style.setProperty('--c', l.color);
         badge.setAttribute('aria-label', `Путь ${l.label}`); badge.onclick = () => onPick('line', l.id);
-        overlay.append(badge); item.badge = badge; item.badgeAt = c.getPoint(spot);
+        overlay.append(badge); item.badge = badge; item.badgeAt = home.curve.getPoint(spot);
       }
       world.add(item.group); lines.push(item);
     }
@@ -234,6 +236,7 @@ export function createStand(host, { nodes, onPick, onHover = () => {}, onLost = 
     }
     if (next.decoy !== state.decoy) { moved = performance.now(); setDecoy(next.decoy); }
     state = next; mode = next.mode;
+    moved = performance.now();
     ringMat.color.set(mode === 'open' ? '#ff3b2e' : mode === 'closed' ? '#1fd48a' : mode === 'warn' ? '#ffb020' : '#8a7bff'); ringMat.emissive.copy(ringMat.color);
     dome.material.color.copy(ringMat.color);
     lines.forEach((l) => { l.fadeTo = !next.focus || l.cut || l.id === next.focus ? l.top : 0.13; l.badge?.classList.toggle('dim', l.fadeTo < l.top); });
@@ -262,6 +265,7 @@ export function createStand(host, { nodes, onPick, onHover = () => {}, onLost = 
   function resize() {
     W = host.clientWidth || 1; H = host.clientHeight || 1;
     const inset = Math.min((state.inset ?? 0) + (state.insetRight ?? 0), W * 0.62), top = state.top ?? 0, w = W - inset, h = H - top;
+    overlay.classList.toggle('tight', w < 720);
     renderer.setSize(W, H, false); camera.aspect = W / H;
     const tan = Math.tan((camera.fov * Math.PI) / 360);
     base.dist = Math.max(18.9 / (2 * tan * (w / H)), 13.8 / (2 * tan * (h / H))) + 2.6;
