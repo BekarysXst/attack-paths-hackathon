@@ -602,6 +602,7 @@ def test_restart_keeps_round_and_never_shortens_time(
         assert jury_round is not None
         past = jury_round.started_at - timedelta(seconds=100)
         state.db.update_round(jury_round.model_copy(update={"started_at": past}))
+        _age_reports(state, "app", 200)  # no report between the start and the change
         stuck = CheckRun(
             id="chk-stuck", goal_id="db_any", status=CheckStatus.RUNNING, started_at=past
         )
@@ -617,6 +618,7 @@ def test_restart_keeps_round_and_never_shortens_time(
         _push(client, _app_report(inv, open_ssh=True))
         _push(client, _ws_report(inv, app_ssh=True))
         found = client.get(f"/api/v1/rounds/{round_id}").json()
+        assert found["change_offset_ms"] == 0, "no report before the change in this round"
         assert found["elapsed_ms"] >= 100_000
         done = client.post(
             f"/api/v1/rounds/{round_id}/shown",

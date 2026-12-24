@@ -70,6 +70,7 @@ export type RoundStatus =
   | "awaiting_render"
   | "completed_within_limit"
   | "completed_over_limit"
+  | "completed_no_path"
   | "cancelled"
   | "failed";
 
@@ -510,7 +511,10 @@ export interface JuryRound {
   new_conditional_path_ids?: string[];
   changed_fact_ids: string[];
   changes?: RoundChange[];
+  /** Прошло от изменения стенда; пока изменений нет, ноль. */
   elapsed_ms?: number | null;
+  change_offset_ms?: number | null;
+  change_seen_ms?: number | null;
   stop_reason?: string | null;
   data_sources: FactSource[];
   manual_actions: string[];
@@ -709,6 +713,7 @@ export interface RoundShownRequest {
 }
 
 export interface RoundStopRequest {
+  conclude?: boolean;
   reason: string;
 }
 

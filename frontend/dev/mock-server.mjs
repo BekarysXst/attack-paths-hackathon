@@ -265,10 +265,12 @@ const ROUND_CHANGES_NO_PATH = [
 
 function roundView() {
   const elapsed = Date.now() - Date.parse(round.started_at);
+  const counted = Math.max(0, elapsed - 5000);
   const active = ["running", "awaiting_render"].includes(round.status);
   if (active) {
-    round.elapsed_ms = elapsed;
+    round.elapsed_ms = counted;
     if (elapsed > 5000) {
+      Object.assign(round, { change_offset_ms: 5000, change_seen_ms: 5000 });
       round.changes = roundMode === "new_path" ? ROUND_CHANGES : ROUND_CHANGES_NO_PATH;
       round.changed_fact_ids = round.changes.map((c) => c.fact_id);
       round.data_sources = ["auto"];
@@ -440,14 +442,15 @@ async function handleApi(req, res, url) {
     if (body.snapshot_id !== round.detected_snapshot_id || missing.length) {
       return fail(res, 409, "conflict", "Показанные пути не относятся к этому раунду");
     }
-    const ms = Date.now() - Date.parse(round.started_at);
+    const ms = Date.now() - Date.parse(round.started_at) - round.change_offset_ms;
     Object.assign(round, { status: ms <= 120000 ? "completed_within_limit" : "completed_over_limit", duration_ms: ms, elapsed_ms: ms, within_limit: ms <= 120000, shown_at: iso(), verdict_text: `Результат показан за ${ms} мс` });
     round.events.push({ timestamp: iso(), kind: "result_shown", message: round.verdict_text, snapshot_id: body.snapshot_id });
     return send(res, 200, roundView());
   }
   if (/^POST \/rounds\/.+\/stop$/.test(route) && round) {
-    round.elapsed_ms = Date.now() - Date.parse(round.started_at);
-    Object.assign(round, { status: "cancelled", stop_reason: body.reason });
+    Object.assign(round, body.conclude
+      ? { status: "completed_no_path", verdict_text: "Изменение проверено: новых путей до цели нет" }
+      : { status: "cancelled", stop_reason: body.reason });
     return send(res, 200, roundView());
   }
   return fail(res, 404, "not_found", "Нет такого адреса");

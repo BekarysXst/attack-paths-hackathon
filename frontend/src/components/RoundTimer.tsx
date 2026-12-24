@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { monotonicNow } from "../hooks/useLab";
-import type { LabStore } from "../hooks/useLab";
-import { isRoundActive, roundElapsedMs, RoundReading } from "../lib/round";
+import { isCounting, isRoundActive, roundElapsedMs, RoundReading } from "../lib/round";
 
 export function clockText(ms: number): string {
   const total = Math.floor(ms / 1000);
@@ -9,7 +8,7 @@ export function clockText(ms: number): string {
 }
 
 /** Обновляется сам десять раз в секунду, не перерисовывая остальной экран. */
-function useRoundElapsed(reading: RoundReading, store: LabStore): number {
+function useRoundElapsed(reading: RoundReading): number {
   const [, tick] = useState(0);
   const active = isRoundActive(reading.round);
   useEffect(() => {
@@ -19,11 +18,11 @@ function useRoundElapsed(reading: RoundReading, store: LabStore): number {
     const timer = window.setInterval(() => tick((n) => n + 1), 100);
     return () => window.clearInterval(timer);
   }, [active]);
-  return roundElapsedMs(reading, monotonicNow(), store.serverNowMs());
+  return roundElapsedMs(reading, monotonicNow());
 }
 
-export function RoundClock({ reading, store }: { reading: RoundReading; store: LabStore }) {
-  const elapsed = useRoundElapsed(reading, store);
+export function RoundClock({ reading }: { reading: RoundReading }) {
+  const elapsed = useRoundElapsed(reading);
   const limit = reading.round.limit_ms;
   const left = limit - elapsed;
   const share = Math.min(1, elapsed / limit);
@@ -39,7 +38,9 @@ export function RoundClock({ reading, store }: { reading: RoundReading; store: L
       </div>
       {isRoundActive(reading.round) && (
         <p>
-          {left > 0
+          {!isCounting(reading.round)
+            ? `Отсчёт пойдёт, как только стенд изменится. Лимит ${clockText(limit)}`
+            : left > 0
             ? `Лимит ${clockText(limit)}, осталось ${clockText(left)}`
             : `Лимит ${clockText(limit)} превышен, отсчёт продолжается`}
         </p>
@@ -50,14 +51,12 @@ export function RoundClock({ reading, store }: { reading: RoundReading; store: L
 
 export function RoundStrip({
   reading,
-  store,
   onOpen,
 }: {
   reading: RoundReading;
-  store: LabStore;
   onOpen: () => void;
 }) {
-  const elapsed = useRoundElapsed(reading, store);
+  const elapsed = useRoundElapsed(reading);
   const seen = reading.round.changes?.length ?? 0;
   return (
     <button type="button" className="round-strip" onClick={onOpen}>

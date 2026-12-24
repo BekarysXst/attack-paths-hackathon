@@ -99,7 +99,7 @@ export function App() {
       </TopBar>
       <div className="alerts">
       {roundReading && isRoundActive(roundReading.round) && view !== "round" && (
-        <RoundStrip reading={roundReading} store={store} onOpen={openRound} />
+        <RoundStrip reading={roundReading} onOpen={openRound} />
       )}
       <DecoyAlarms store={store} alarms={decoy.alarms} onClose={decoy.close} />
       </div>

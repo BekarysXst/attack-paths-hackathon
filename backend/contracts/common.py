@@ -216,6 +216,7 @@ class RoundStatus(StrEnum):
     AWAITING_RENDER = "awaiting_render"
     COMPLETED_WITHIN_LIMIT = "completed_within_limit"
     COMPLETED_OVER_LIMIT = "completed_over_limit"
+    COMPLETED_NO_PATH = "completed_no_path"
     CANCELLED = "cancelled"
     FAILED = "failed"
 

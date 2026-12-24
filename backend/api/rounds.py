@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from backend.api.attention import build_attention_items
 from backend.api.errors import ApiProblem, bad_request, conflict, not_found
 from backend.api.publication import assemble_report, not_run_operations
 from backend.api.report_builder import with_paths_shown
@@ -37,6 +38,10 @@ from backend.snapshots import (
 ACTIVE_STATUSES = (RoundStatus.RUNNING, RoundStatus.AWAITING_RENDER)
 COMPLETED_STATUSES = (RoundStatus.COMPLETED_WITHIN_LIMIT, RoundStatus.COMPLETED_OVER_LIMIT)
 _CLOCK_TOLERANCE_MS = 2000
+# A difference that comes later than this after the previous one is a new action of the jury.
+_SAME_ACTION_MS = 30_000
+# Every node reports within 10 seconds, so by then the consequences of a change are known.
+_CHECKED_MS = 12_000
 _MAX_EVENTS = 200
 _ALL_PATHS = 1_000_000
 _NEW_PATHS_SHOWN = 100
@@ -91,7 +96,34 @@ def present_round(
     if jury_round.status not in ACTIVE_STATUSES:
         return jury_round
     elapsed = measure_elapsed(state, jury_round, moment or Moment.now())
-    return jury_round.model_copy(update={"elapsed_ms": elapsed.ms})
+    return jury_round.model_copy(update={"elapsed_ms": _since_change(jury_round, elapsed.ms)})
+
+
+def _since_change(jury_round: JuryRound, elapsed_ms: int) -> int:
+    """The time limit counts from the change of the lab (SPEC 8), not from the start button."""
+    if jury_round.change_offset_ms is None:
+        return 0
+    return max(0, elapsed_ms - jury_round.change_offset_ms)
+
+
+def _change_offset_ms(
+    state: AppState, jury_round: JuryRound, node_ids: Collection[str], elapsed_ms: int
+) -> int:
+    """Latest moment when every changed node was still reporting its old state.
+
+    The real change came later, so the measured time is never shorter than the real one. Without
+    an earlier report of the node in this round the count starts from the start of the round.
+    """
+    seen: dict[str, list[datetime]] = {}
+    for head in state.db.list_report_heads_since(jury_round.started_at):
+        seen.setdefault(head.node_id, []).append(min(head.reported_at, head.received_at))
+    offsets = []
+    for node_id in node_ids:
+        times = seen.get(node_id, [])
+        if len(times) < 2:
+            return 0
+        offsets.append(int((times[-2] - jury_round.started_at).total_seconds() * 1000))
+    return max(0, min([elapsed_ms, *offsets]))
 
 
 def _event(now: datetime, kind: str, message: str, snapshot_id: str | None = None) -> RoundEvent:
@@ -228,6 +260,20 @@ def _with_observation(
     """Record what differs from the baseline now; events mark each new set of differences."""
     diff = diff_facts(baseline.facts, snapshot.facts)
     events = list(jury_round.events)
+    elapsed_ms = measure_elapsed(state, jury_round, moment).ms
+    offset, seen = jury_round.change_offset_ms, jury_round.change_seen_ms
+    if not diff.changes:
+        offset = seen = None
+    elif diff.changes != jury_round.changes:
+        fresh = [c for c in diff.changes if c not in jury_round.changes]
+        by_agents = {c.node_id for c in fresh if c.source == FactSource.AUTO}
+        if offset is None or seen is None:
+            # A manual fact alone has no time of its own: count from the start of the round.
+            offset = _change_offset_ms(state, jury_round, by_agents, elapsed_ms) if by_agents else 0
+        elif by_agents and elapsed_ms - seen > _SAME_ACTION_MS:
+            offset = _change_offset_ms(state, jury_round, by_agents, elapsed_ms)
+        seen = elapsed_ms
+    counted = jury_round.model_copy(update={"change_offset_ms": offset})
     if diff.changes != jury_round.changes:
         message = (
             f"Замечены изменения на стенде: {len(diff.changes)}"
@@ -235,7 +281,7 @@ def _with_observation(
             else "Изменения отменены: стенд снова совпадает с исходным снимком"
         )
         events.append(_event(moment.wall, "change_observed", message))
-    if measure_elapsed(state, jury_round, moment).ms > jury_round.limit_ms and not any(
+    if _since_change(counted, elapsed_ms) > jury_round.limit_ms and not any(
         e.kind == "limit_exceeded" for e in events
     ):
         events.append(
@@ -248,6 +294,8 @@ def _with_observation(
     return jury_round.model_copy(
         update={
             "changes": diff.changes,
+            "change_offset_ms": offset,
+            "change_seen_ms": seen,
             "changed_fact_ids": diff.fact_ids,
             "data_sources": sorted(sources, key=lambda s: s.value),
             "manual_actions": actions,
@@ -263,6 +311,7 @@ def _as_detected(
     return jury_round.model_copy(
         update={
             "status": RoundStatus.AWAITING_RENDER,
+            "change_offset_ms": jury_round.change_offset_ms or 0,
             "detected_snapshot_id": snapshot_id,
             "detected_at": now,
             "new_path_ids": sorted(new_path_ids),
@@ -331,8 +380,47 @@ def track_round_change(
                 )
                 state.db.update_round(_as_detected(updated, snapshot.id, new_paths))
             return
+        elapsed_ms = measure_elapsed(state, updated, moment).ms
+        if _since_change(updated, elapsed_ms) > updated.limit_ms and _nothing_opened(
+            state, updated, baseline, snapshot
+        ):
+            updated = _without_new_path(
+                updated,
+                updated.limit_ms,
+                f"За {updated.limit_ms // 1000} с после изменения новых путей до цели не появилось",
+                moment,
+            )
         if updated != active:
             state.db.update_round(updated)
+
+
+def _nothing_opened(
+    state: AppState, jury_round: JuryRound, baseline: Snapshot, snapshot: Snapshot
+) -> bool:
+    """The change is seen, every node is heard, and nothing waits for an answer of a person."""
+    if jury_round.change_offset_ms is None or jury_round.new_conditional_path_ids:
+        return False
+    if snapshot.completeness != SnapshotCompleteness.COMPLETE:
+        return False
+    asked_before = {i.id for i in build_attention_items(state.inventory, baseline)}
+    asked_now = {i.id for i in build_attention_items(state.inventory, snapshot)}
+    return asked_now <= asked_before
+
+
+def _without_new_path(
+    jury_round: JuryRound, elapsed_ms: int, text: str, moment: Moment
+) -> JuryRound:
+    return jury_round.model_copy(
+        update={
+            "status": RoundStatus.COMPLETED_NO_PATH,
+            "elapsed_ms": elapsed_ms,
+            "verdict_text": text,
+            "events": [
+                *(e for e in jury_round.events if e.kind != "limit_exceeded"),
+                _event(moment.wall, "no_new_path", text),
+            ],
+        }
+    )
 
 
 def advance_round_with_report(state: AppState, snapshot: Snapshot, report: Report) -> None:
@@ -377,7 +465,7 @@ def mark_shown(
         if jury_round is None:
             raise not_found("Раунд жюри не найден")
         if jury_round.status not in ACTIVE_STATUSES and jury_round.status not in COMPLETED_STATUSES:
-            raise conflict("Раунд остановлен, показ результата не засчитывается")
+            raise conflict("Раунд уже закончен, показ результата не засчитывается")
         if jury_round.status == RoundStatus.RUNNING:
             raise conflict("Новый путь ещё не обнаружен, показывать нечего")
         if snapshot_id != jury_round.detected_snapshot_id:
@@ -395,8 +483,9 @@ def mark_shown(
             return jury_round
 
         elapsed = measure_elapsed(state, jury_round, moment)
-        within_limit = elapsed.ms <= jury_round.limit_ms
-        verdict_text = f"Результат показан за {elapsed.ms} мс " + (
+        duration_ms = _since_change(jury_round, elapsed.ms)
+        within_limit = duration_ms <= jury_round.limit_ms
+        verdict_text = f"Результат показан за {duration_ms} мс после изменения " + (
             f"(в пределах норматива ≤ {jury_round.limit_ms} мс)"
             if within_limit
             else f"(превышен норматив {jury_round.limit_ms} мс)"
@@ -429,7 +518,7 @@ def mark_shown(
                         else RoundStatus.COMPLETED_OVER_LIMIT
                     ),
                     "shown_at": moment.wall,
-                    "duration_ms": elapsed.ms,
+                    "duration_ms": duration_ms,
                     "within_limit": within_limit,
                     "events": events,
                     "verdict_text": verdict_text,
@@ -438,20 +527,50 @@ def mark_shown(
         )
 
 
-def stop_round(state: AppState, round_id: str, reason: str) -> JuryRound:
-    """Cancel an active round without a result; the record stays in history."""
+def _conclude(state: AppState, jury_round: JuryRound, moment: Moment) -> JuryRound:
+    """End a round whose change is checked and opens nothing; the server decides if it is so."""
+    baseline = state.db.get_snapshot(jury_round.baseline_snapshot_id)
+    snapshot = SnapshotService.build_snapshot(
+        state.db, state.inventory, state.weights, goal_id=jury_round.goal_id, now=moment.wall
+    )
+    elapsed_ms = measure_elapsed(state, jury_round, moment).ms
+    if (
+        jury_round.status != RoundStatus.RUNNING
+        or baseline is None
+        or jury_round.change_seen_ms is None
+        or elapsed_ms - jury_round.change_seen_ms < _CHECKED_MS
+        or not _nothing_opened(state, jury_round, baseline, snapshot)
+    ):
+        raise conflict("Проверка изменения ещё не закончена. Подождите или остановите раунд")
+    return _without_new_path(
+        jury_round,
+        _since_change(jury_round, elapsed_ms),
+        "Изменение проверено: новых путей до цели нет",
+        moment,
+    )
+
+
+def stop_round(
+    state: AppState, round_id: str, reason: str, *, conclude: bool = False
+) -> JuryRound:
+    """End an active round that has no path to show; the record stays in history."""
     with state.round_lock:
         jury_round = state.db.get_round(round_id)
         if jury_round is None:
             raise not_found("Раунд жюри не найден")
-        if jury_round.status == RoundStatus.CANCELLED:
+        if jury_round.status in (RoundStatus.CANCELLED, RoundStatus.COMPLETED_NO_PATH):
             return jury_round
         if jury_round.status not in ACTIVE_STATUSES:
             raise conflict("Раунд уже завершён, остановить его нельзя")
+        moment = Moment.now()
+        if conclude:
+            return state.db.update_round(_conclude(state, jury_round, moment))
+        elapsed = measure_elapsed(state, jury_round, moment)
         return state.db.update_round(
             jury_round.model_copy(
                 update={
                     "status": RoundStatus.CANCELLED,
+                    "elapsed_ms": _since_change(jury_round, elapsed.ms),
                     "stop_reason": reason,
                     "verdict_text": "Раунд остановлен оператором без результата",
                     "events": [

@@ -19,7 +19,7 @@ export interface RoundController {
   preparing: string | null;
   error: string | null;
   start: () => Promise<void>;
-  stop: (reason: string) => Promise<string | null>;
+  stop: (reason: string, conclude?: boolean) => Promise<string | null>;
 }
 
 const nextFrame = (): Promise<void> =>
@@ -214,12 +214,12 @@ export function useRoundController(
   }, [mainReport, trusted, runCheck, setRound, store.goalId]);
 
   const stop = useCallback(
-    async (reason: string): Promise<string | null> => {
+    async (reason: string, conclude = false): Promise<string | null> => {
       if (!isRoundActive(round)) {
         return null;
       }
       try {
-        setRound(await api.stopRound(round.id, { reason }));
+        setRound(await api.stopRound(round.id, { reason, conclude }));
         return null;
       } catch (err) {
         return describeError(err);

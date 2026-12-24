@@ -284,9 +284,14 @@ class RoundShownRequest(StrictModel):
 
 
 class RoundStopRequest(StrictModel):
-    """Request for POST /api/v1/rounds/{id}/stop (cancel a round without a result)."""
+    """Request for POST /api/v1/rounds/{id}/stop (end a round that has no new path to show)."""
 
     reason: str = Field(min_length=3, max_length=300)
+    conclude: bool = Field(
+        default=False,
+        description="Закончить раунд итогом «изменение проверено, новых путей нет». Сервер "
+        "откажет, если проверка изменения ещё не закончена",
+    )
 
     @model_validator(mode="after")
     def _validate_sanitized(self) -> RoundStopRequest:

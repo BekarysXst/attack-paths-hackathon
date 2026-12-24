@@ -3,8 +3,8 @@ import type { SceneLine, SceneMode, SceneNode, SceneShield } from "../scene/stan
 import { buildCarries, buildHops, placeNodes } from "./pathGraph";
 
 /** Цвет линии совпадает в списке путей и на сцене. */
-const LINE_COLORS = ["#ff3b2e", "#ff9500", "#f0259b", "#7a4dff", "#00a7d6", "#c2410c"];
-export const TENTATIVE_COLOR = "#d98200";
+const LINE_COLORS = ["#e5372b", "#dd7a00", "#c01f7a", "#5b45e0", "#0b86b0", "#6b7280"];
+export const TENTATIVE_COLOR = "#b25e00";
 /** Больше линий сцена не покажет разборчиво: остальные пути есть в списке. */
 export const MAX_LINES = 7;
 

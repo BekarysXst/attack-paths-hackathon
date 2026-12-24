@@ -1,6 +1,7 @@
 import {
   decideBaseline,
   displayablePathIds,
+  isCheckedWithoutPath,
   PaintEnvironment,
   roundElapsedMs,
   snapshotToShow,
@@ -10,23 +11,37 @@ import { path, report, round } from "./testData";
 
 describe("roundElapsedMs", () => {
   it("между ответами сервера время идёт по монотонным часам", () => {
-    const reading = { round: round({ elapsed_ms: 5000 }), receivedAt: 1000 };
-    expect(roundElapsedMs(reading, 1400, null)).toBe(5400);
-    expect(roundElapsedMs(reading, 900, null)).toBe(5000);
+    const reading = { round: round({ elapsed_ms: 5000, change_offset_ms: 0 }), receivedAt: 1000 };
+    expect(roundElapsedMs(reading, 1400)).toBe(5400);
+    expect(roundElapsedMs(reading, 900)).toBe(5000);
   });
 
   it("итог берётся только с сервера и дальше не растёт", () => {
     const done = round({ status: "completed_within_limit", duration_ms: 9062, elapsed_ms: 9062 });
-    expect(roundElapsedMs({ round: done, receivedAt: 0 }, 50000, null)).toBe(9062);
+    expect(roundElapsedMs({ round: done, receivedAt: 0 }, 50000)).toBe(9062);
     const stopped = round({ status: "cancelled", elapsed_ms: 7000 });
-    expect(roundElapsedMs({ round: stopped, receivedAt: 0 }, 50000, null)).toBe(7000);
+    expect(roundElapsedMs({ round: stopped, receivedAt: 0 }, 50000)).toBe(7000);
+    const unknown = round({ status: "cancelled", elapsed_ms: null });
+    expect(roundElapsedMs({ round: unknown, receivedAt: 0 }, 50000)).toBe(0);
   });
 
-  it("без elapsed_ms считает от начала по часам сервера", () => {
-    const old = round({ elapsed_ms: null });
-    const now = Date.parse("2026-12-24T12:00:03Z");
-    expect(roundElapsedMs({ round: old, receivedAt: 0 }, 0, now)).toBe(3000);
-    expect(roundElapsedMs({ round: old, receivedAt: 0 }, 0, null)).toBe(0);
+  it("пока стенд не изменился, время стоит", () => {
+    expect(roundElapsedMs({ round: round(), receivedAt: 0 }, 90000)).toBe(0);
+  });
+});
+
+describe("изменение без нового пути", () => {
+  const seen = { elapsed_ms: 15000, change_offset_ms: 4000, change_seen_ms: 5000 };
+
+  it("итог предлагается, когда успели отчитаться все узлы", () => {
+    expect(isCheckedWithoutPath(round(seen), 0)).toBe(true);
+    expect(isCheckedWithoutPath(round({ ...seen, elapsed_ms: 9000 }), 0)).toBe(false);
+  });
+
+  it("вопрос к человеку или условный путь не дают закончить раунд", () => {
+    expect(isCheckedWithoutPath(round(seen), 1)).toBe(false);
+    expect(isCheckedWithoutPath(round({ ...seen, new_conditional_path_ids: ["c1"] }), 0)).toBe(false);
+    expect(isCheckedWithoutPath(round(), 0)).toBe(false);
   });
 });
 

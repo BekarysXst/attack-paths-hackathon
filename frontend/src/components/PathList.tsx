@@ -39,7 +39,7 @@ export function PathList({
       {paths.map((path) => {
         const number = numberOf(path);
         const open = path.id === selectedId;
-        const color = closed ? "#0fae6b" : tentative ? TENTATIVE_COLOR : lineColor(number);
+        const color = closed ? "#0b7a4b" : tentative ? TENTATIVE_COLOR : lineColor(number);
         return (
           <li key={path.id} style={{ "--c": color } as React.CSSProperties}>
             <button

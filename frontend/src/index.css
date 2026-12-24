@@ -130,20 +130,24 @@ main.sheet { position: fixed; z-index: 2; inset: calc(61px + var(--drop, 0px)) 0
 @keyframes appear { from { opacity: 0; } }
 .overlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .overlay > * { position: absolute; left: 0; top: 0; pointer-events: auto; }
-.overlay .tag { padding: 6px 14px 7px; border: 0; border-radius: 14px; background: var(--surface); color: var(--text); text-align: center; box-shadow: var(--lift); white-space: nowrap; }
-.overlay .tag b { display: block; font-size: 16px; font-weight: 700; line-height: 1.2; }
-.overlay .tag small { font-size: 14px; font-weight: 500; color: var(--text-3); }
-.overlay .tag:hover { background: var(--text); color: #fff; }
-.overlay .tag.hot { background: #d3140f; color: #fff; }
-.overlay .tag.silent { background: var(--warn-soft); color: var(--warn); box-shadow: 0 0 0 3px #f0a400, var(--lift); }
-.overlay .tag:hover small, .overlay .tag.hot small { color: #ffe3de; }
-.overlay .tag.silent small { color: var(--warn); font-weight: 700; }
-.overlay.tight .tag { padding: 4px 9px; }
-.overlay.tight .tag b { font-size: 13.5px; }
+.overlay .tag { padding: 5px 11px 6px; border: 1px solid #c9cdd8; border-radius: 8px; background: #fff; color: #14161f; text-align: left; box-shadow: 0 1px 2px #14161f1f, 0 4px 10px -4px #14161f40; white-space: nowrap; }
+.overlay .tag b { display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 650; line-height: 20px; letter-spacing: -0.005em; }
+.overlay .tag b::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 2px; background: #8a91a1; }
+.overlay .tag small { display: block; padding-left: 14px; font-size: 13px; line-height: 16px; font-weight: 500; color: #565d6e; }
+.overlay .tag:hover { border-color: #14161f; }
+.overlay .tag.hot { border-color: #7d120b; background: #a3190f; color: #fff; }
+.overlay .tag.hot b::before { background: #fff; }
+.overlay .tag.hot small { color: #ffdcd7; }
+.overlay .tag.hot:hover { background: #8a140c; }
+.overlay .tag.silent { border-color: #b25e00; background: #fff7ea; color: #14161f; box-shadow: 0 0 0 1px #b25e00, 0 4px 10px -4px #14161f40; }
+.overlay .tag.silent b::before { background: #b25e00; }
+.overlay .tag.silent small { color: #8a4700; font-weight: 650; }
+.overlay.tight .tag { padding: 3px 8px; }
+.overlay.tight .tag b { gap: 5px; font-size: 13px; line-height: 18px; }
 .overlay.tight .tag small { display: none; }
-.num { width: 38px; height: 38px; padding: 0; border: 0; border-radius: 50%; background: radial-gradient(circle at 35% 28%, color-mix(in srgb, var(--c), #fff 38%), var(--c) 58%); color: #fff; font: 800 17px/1 var(--display); text-align: center; text-shadow: 0 1px 2px #0005; box-shadow: 0 0 0 4px #fff, 0 8px 14px #2a1b4a55; transition: opacity 0.3s, box-shadow 0.2s; }
-.num:hover { box-shadow: 0 0 0 7px #fff, 0 10px 18px #2a1b4a66; }
-.num.dim { opacity: 0.25; }
+.overlay .num { width: 26px; height: 26px; padding: 0; border: 2px solid #fff; border-radius: 7px; background: var(--c); color: #fff; font: 700 14px/22px var(--sans); text-align: center; box-shadow: 0 0 0 1px #14161f33, 0 2px 5px #14161f4d; transition: opacity 0.2s, box-shadow 0.15s; }
+.overlay .num:hover, .overlay .num.on { z-index: 1; box-shadow: 0 0 0 2px var(--c), 0 3px 8px #14161f59; }
+.overlay .num.dim { opacity: 0.35; }
 .stage-flat { position: fixed; z-index: 1; left: calc(var(--side) + 8px); right: 20px; top: 76px; bottom: 88px; display: flex; }
 .stage-switch { position: fixed; z-index: 2; right: 20px; bottom: 20px; }
 .dock { position: fixed; z-index: 2; left: var(--side); right: 0; bottom: 20px; display: flex; justify-content: center; align-items: center; gap: 12px; padding: 0 130px 0 12px; pointer-events: none; }

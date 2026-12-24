@@ -407,7 +407,17 @@ class JuryRound(StrictModel):
     changed_fact_ids: list[str] = Field(default_factory=list)
     changes: list[RoundChange] = Field(default_factory=list)
     elapsed_ms: int | None = Field(
-        default=None, description="Прошло от старта по часам сервера на момент ответа"
+        default=None,
+        description="Прошло от изменения стенда по часам сервера на момент ответа; "
+        "пока изменений нет, ноль",
+    )
+    change_offset_ms: int | None = Field(
+        default=None,
+        description="Когда после старта раунда началось изменение: последний момент, в который "
+        "узел ещё сообщал прежнее состояние. Пока изменений нет, пусто",
+    )
+    change_seen_ms: int | None = Field(
+        default=None, description="Когда после старта раунда замечено последнее отличие"
     )
     stop_reason: str | None = None
     data_sources: list[FactSource] = Field(default_factory=list)

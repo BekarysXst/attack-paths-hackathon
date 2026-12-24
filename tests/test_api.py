@@ -676,8 +676,8 @@ def test_t17_jury_round_server_timing_boundaries_and_reload(
         round_id = start_resp.json()["id"]
         assert start_resp.json()["status"] == RoundStatus.RUNNING.value
 
-        # Simulate agent report creating a new attack path during active round -> AWAITING_RENDER
-        monkeypatch.undo()
+        # Simulate agent report creating a new attack path during active round -> AWAITING_RENDER.
+        # The clock still shows the start: the change comes at zero, the limit counts from it.
         node_dev = inv.node_map()["dev"]
         node_ws = inv.node_map()["ws"]
         client.post(
@@ -725,6 +725,7 @@ def test_t17_jury_round_server_timing_boundaries_and_reload(
         )
         _ = node_dev
 
+        monkeypatch.undo()
         restored_mid = client.get(f"/api/v1/rounds/{round_id}").json()
         assert restored_mid["status"] == RoundStatus.AWAITING_RENDER.value
         detected_snap = restored_mid["detected_snapshot_id"]

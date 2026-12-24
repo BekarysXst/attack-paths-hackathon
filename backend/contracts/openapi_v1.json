@@ -1889,6 +1889,30 @@
             "title": "Baseline Snapshot Id",
             "type": "string"
           },
+          "change_offset_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Когда после старта раунда началось изменение: последний момент, в который узел ещё сообщал прежнее состояние. Пока изменений нет, пусто",
+            "title": "Change Offset Ms"
+          },
+          "change_seen_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Когда после старта раунда замечено последнее отличие",
+            "title": "Change Seen Ms"
+          },
           "changed_fact_ids": {
             "items": {
               "type": "string"
@@ -1953,7 +1977,7 @@
                 "type": "null"
               }
             ],
-            "description": "Прошло от старта по часам сервера на момент ответа",
+            "description": "Прошло от изменения стенда по часам сервера на момент ответа; пока изменений нет, ноль",
             "title": "Elapsed Ms"
           },
           "events": {
@@ -4126,6 +4150,7 @@
           "awaiting_render",
           "completed_within_limit",
           "completed_over_limit",
+          "completed_no_path",
           "cancelled",
           "failed"
         ],
@@ -4134,8 +4159,14 @@
       },
       "RoundStopRequest": {
         "additionalProperties": false,
-        "description": "Request for POST /api/v1/rounds/{id}/stop (cancel a round without a result).",
+        "description": "Request for POST /api/v1/rounds/{id}/stop (end a round that has no new path to show).",
         "properties": {
+          "conclude": {
+            "default": false,
+            "description": "Закончить раунд итогом «изменение проверено, новых путей нет». Сервер откажет, если проверка изменения ещё не закончена",
+            "title": "Conclude",
+            "type": "boolean"
+          },
           "reason": {
             "maxLength": 300,
             "minLength": 3,

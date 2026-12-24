@@ -16,24 +16,32 @@ export interface RoundReading {
  * Прошедшее время. Итог всегда с сервера; пока раунд идёт — последнее серверное
  * значение плюс время с момента ответа, чтобы цифры шли ровно.
  */
-export function roundElapsedMs(
-  reading: RoundReading,
-  monotonicNow: number,
-  serverNowMs: number | null
-): number {
+export function roundElapsedMs(reading: RoundReading, monotonicNow: number): number {
   const { round, receivedAt } = reading;
   if (round.duration_ms !== null) {
     return round.duration_ms;
   }
-  if (round.elapsed_ms !== null && round.elapsed_ms !== undefined) {
-    return isRoundActive(round)
-      ? round.elapsed_ms + Math.max(0, monotonicNow - receivedAt)
-      : round.elapsed_ms;
+  // До первого изменения и после конца раунда время стоит.
+  const ticking = isRoundActive(round) && isCounting(round);
+  return (round.elapsed_ms ?? 0) + (ticking ? Math.max(0, monotonicNow - receivedAt) : 0);
+}
+
+/** Лимит идёт от изменения стенда, а не от кнопки «Начать раунд». */
+export function isCounting(round: JuryRound): boolean {
+  return round.change_offset_ms !== null && round.change_offset_ms !== undefined;
+}
+
+/** За это время отчитается каждый узел, и последствия изменения уже видны. */
+const CHECKED_MS = 13_000;
+
+/** Изменение проверено, новых путей нет и ничего не ждёт ответа: раунд можно закончить. */
+export function isCheckedWithoutPath(round: JuryRound, openQuestions: number): boolean {
+  if (round.status !== "running" || !isCounting(round) || openQuestions > 0) {
+    return false;
   }
-  const startedAt = Date.parse(round.started_at);
-  return serverNowMs !== null && Number.isFinite(startedAt)
-    ? Math.max(0, serverNowMs - startedAt)
-    : 0;
+  const sinceSeen =
+    (round.elapsed_ms ?? 0) + (round.change_offset_ms ?? 0) - (round.change_seen_ms ?? 0);
+  return sinceSeen >= CHECKED_MS && (round.new_conditional_path_ids?.length ?? 0) === 0;
 }
 
 /** Снимок, который нужно вывести на экран, чтобы закрыть раунд; иначе null. */

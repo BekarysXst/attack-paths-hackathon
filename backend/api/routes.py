@@ -560,7 +560,7 @@ def build_api_router() -> APIRouter:
         _role: Role = Depends(require_operator),
         state: AppState = Depends(get_ctx),
     ) -> JuryRound:
-        stopped = stop_round(state, round_id, body.reason)
+        stopped = stop_round(state, round_id, body.reason, conclude=body.conclude)
         maybe_start_auto_check(state)
         return stopped
 
