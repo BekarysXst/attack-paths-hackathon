@@ -498,3 +498,35 @@ def test_regular_account_that_got_a_password_login_raises_a_question(
             created = client.post("/api/v1/facts", json=body, headers=OPERATOR_HEADERS)
             assert created.status_code == 200, created.text
             assert questions() == []
+
+
+def test_key_on_the_database_connected_to_the_user_network_ends_a_round(
+    tmp_path: Path, inv: InventoryConfig
+) -> None:
+    with _lab(tmp_path) as (client, _):
+        round_id = _start_round(client, _clean_baseline(client, inv))["id"]
+        db = _regular(inv, "db", password=False, state="locked") | {
+            "app_addresses": {"user": "172.29.0.2", "core": "172.30.0.16"},
+            "authorized_keys": [
+                {"target_user": "root", "key_id": "KEY-WS", "target_is_admin": True}
+            ],
+        }
+        client.post(REPORTS, json=db)
+        ws = _ws_report(inv, app_ssh=False)
+        targets = client.post(REPORTS, json=ws).json()["probe_targets"]
+        ws["reported_at"] = utc_now().isoformat()
+        ws["peer_reachability"] += [
+            {
+                "network": net,
+                "target_node": t["node_id"],
+                "port": t["port"],
+                "service": t["service"],
+                "reachable": True,
+            }
+            for t in targets
+            if t["node_id"] == "db"
+            for net in t["addresses"]
+        ]
+        client.post(REPORTS, json=ws)
+        found = client.get(f"/api/v1/rounds/{round_id}").json()
+        assert found["status"] == "awaiting_render" and len(found["new_path_ids"]) == 1
