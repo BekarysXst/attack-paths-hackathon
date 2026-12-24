@@ -13,6 +13,11 @@ export function OperatorCodeDialog({ identity }: { identity: Identity }) {
         className="form"
         onSubmit={(e) => {
           e.preventDefault();
+          // Другие символы браузер не передаст в заголовке запроса.
+          if (!/^[\x21-\x7e]+$/.test(code.trim())) {
+            setError("В коде только цифры и латинские буквы. Проверьте раскладку клавиатуры.");
+            return;
+          }
           setBusy(true);
           setError(null);
           void identity.submitCode(code.trim()).then((message) => {

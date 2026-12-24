@@ -99,11 +99,20 @@ export async function openPage(url, { width = 1366, height = 768 } = {}) {
     // Real mouse click in the middle of a visible control found by its text.
     const click = async (text, selector = 'button, [role=tab], a, summary, label') => {
       const args = `${JSON.stringify(text)}, ${JSON.stringify(selector)}`;
-      const point = await waitFor(
+      const locate = () => waitFor(
         `(() => { const el = (${FIND})(${args}); if (!el) return null; el.scrollIntoView({ block: 'center' });
           const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
         { what: `кнопка «${text}»` },
       );
+      // A panel above may still be loading and push the button away: click when it stands still.
+      let point = await locate();
+      for (let i = 0; i < 20; i += 1) {
+        await sleep(100);
+        const next = await locate();
+        const still = Math.abs(next.x - point.x) < 1 && Math.abs(next.y - point.y) < 1;
+        point = next;
+        if (still) break;
+      }
       for (const type of ['mousePressed', 'mouseReleased']) {
         await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
       }
