@@ -31,17 +31,14 @@ export function isCounting(round: JuryRound): boolean {
   return round.change_offset_ms !== null && round.change_offset_ms !== undefined;
 }
 
-/** За это время отчитается каждый узел, и последствия изменения уже видны. */
-const CHECKED_MS = 13_000;
+/** Изменение проверено, подтверждённых новых путей нет: раунд можно закончить с итогом. */
+export function isCheckedWithoutPath(round: JuryRound): boolean {
+  return round.status === "running" && round.checked_without_path === true;
+}
 
-/** Изменение проверено, новых путей нет и ничего не ждёт ответа: раунд можно закончить. */
-export function isCheckedWithoutPath(round: JuryRound, openQuestions: number): boolean {
-  if (round.status !== "running" || !isCounting(round) || openQuestions > 0) {
-    return false;
-  }
-  const sinceSeen =
-    (round.elapsed_ms ?? 0) + (round.change_offset_ms ?? 0) - (round.change_seen_ms ?? 0);
-  return sinceSeen >= CHECKED_MS && (round.new_conditional_path_ids?.length ?? 0) === 0;
+/** Путь ещё может открыться, если человек ответит на вопрос. */
+export function waitsForAnswer(round: JuryRound): boolean {
+  return (round.open_questions ?? 0) > 0 || (round.new_conditional_path_ids?.length ?? 0) > 0;
 }
 
 /** Снимок, который нужно вывести на экран, чтобы закрыть раунд; иначе null. */

@@ -330,4 +330,17 @@ def build_attention_items(inventory: InventoryConfig, snapshot: Snapshot) -> lis
     ]
 
 
-__all__ = ["build_attention_items"]
+def open_questions(inventory: InventoryConfig, snapshot: Snapshot) -> set[str]:
+    """IDs of remarks whose answer can open a path right now; the rest are only for information."""
+    facts = {f.id: f for f in snapshot.facts}
+    waiting = set()
+    for item in build_attention_items(inventory, snapshot):
+        related = [facts[i] for i in item.fact_ids if i in facts]
+        if item.kind == "new_service" or (
+            item.kind == "new_account" and _password_opens(related[0], related[1:])
+        ):
+            waiting.add(item.id)
+    return waiting
+
+
+__all__ = ["build_attention_items", "open_questions"]

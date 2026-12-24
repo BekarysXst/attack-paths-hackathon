@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -80,6 +82,7 @@ class LiveTracker:
         self._facts_key: tuple[object, ...] | None = None
         self._facts: list[Fact] = []
         self._fingerprint = ""
+        self._facts_changed_at: float | None = None
         self._signature: object = None
         self._revision = 0
         self._drift_key: tuple[object, ...] | None = None
@@ -105,7 +108,10 @@ class LiveTracker:
                         self._db, self._inventory, self._weights, now=now
                     )
                     self._facts = snapshot.facts
-                    self._fingerprint = facts_fingerprint(snapshot.facts)
+                    fingerprint = facts_fingerprint(snapshot.facts)
+                    if self._fingerprint and fingerprint != self._fingerprint:
+                        self._facts_changed_at = time.monotonic()
+                    self._fingerprint = fingerprint
                     self._facts_key = key
             signature = (self._fingerprint, tuple(sorted(coverage_signature(coverage).items())))
             if signature != self._signature:
@@ -117,6 +123,16 @@ class LiveTracker:
                 fingerprint=self._fingerprint,
                 revision=self._revision,
             )
+
+    def settling_sec(self, quiet_sec: float) -> int:
+        """Whole seconds left until the lab has been quiet for `quiet_sec`; 0 when it has.
+
+        After a change other nodes notice its consequences one by one, up to 10 seconds later.
+        """
+        with self._lock:
+            if self._facts_changed_at is None:
+                return 0
+            return max(0, math.ceil(quiet_sec - (time.monotonic() - self._facts_changed_at)))
 
     def drift_from(self, snapshot_id: str, current: CurrentState) -> Drift | None:
         """Compare the current state with a stored snapshot; None if it does not exist."""

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from test_api import OPERATOR_HEADERS
+from test_api import OPERATOR_HEADERS, _run_check_and_wait
 from test_audit_api import (
     _app_report,
     _clean_baseline,
@@ -20,6 +20,7 @@ from test_audit_api import (
     inv,
 )
 
+from backend.api import ApiSettings
 from backend.api.state import AppState
 from backend.contracts import InventoryConfig, utc_now
 
@@ -119,6 +120,8 @@ def test_checked_change_can_be_concluded_and_the_timer_stops(
         round_id = _start_round(client, _clean_baseline(client, inv))["id"]
         _push(client, _dev_report(inv, trusted=True))
         _started_ago(state, round_id, 20)
+        _push(client, _dev_report(inv, trusted=True))
+        assert client.get(f"/api/v1/rounds/{round_id}").json()["checked_without_path"] is True
         ended = _stop(client, round_id, conclude=True).json()
         assert ended["status"] == "completed_no_path"
         assert 20_000 <= ended["elapsed_ms"] < 30_000
@@ -144,3 +147,56 @@ def test_cancelled_round_keeps_its_time(tmp_path: Path, inv: InventoryConfig) ->
         stopped = _stop(client, round_id, conclude=False).json()
         assert stopped["status"] == "cancelled"
         assert 9_000 <= stopped["elapsed_ms"] < 15_000
+
+
+def test_unrelated_change_does_not_hide_a_slow_result(tmp_path: Path, inv: InventoryConfig) -> None:
+    """The path rests on the old change of app, so the later key on dev must not restart it."""
+    with _lab(tmp_path) as (client, state):
+        round_id = _start_round(client, _clean_baseline(client, inv))["id"]
+        url = f"/api/v1/rounds/{round_id}"
+        _push(client, _app_report(inv, open_ssh=True))
+        _started_ago(state, round_id, 110)
+        _push(client, _dev_report(inv, trusted=False))
+        _date_reports(state, "dev", 5)
+        _push(client, _dev_report(inv, trusted=True))
+        assert client.get(url).json()["change_offset_ms"] > 90_000, "a new action on the screen"
+
+        _push(client, _ws_report(inv, app_ssh=True))
+        found = client.get(url).json()
+        assert found["status"] == "awaiting_render"
+        assert found["change_offset_ms"] < 5_000 and found["elapsed_ms"] >= 105_000
+
+
+def test_open_question_keeps_the_round_but_lets_a_person_end_it(
+    tmp_path: Path, inv: InventoryConfig
+) -> None:
+    with _lab(tmp_path) as (client, state):
+        round_id = _start_round(client, _clean_baseline(client, inv))["id"]
+        url = f"/api/v1/rounds/{round_id}"
+        report = _dev_report(inv, trusted=False)
+        report["listening_services"].append(
+            {"port": 9000, "service": "unknown", "bind_address": "172.29.0.13", "zones": ["user"]}
+        )
+        _push(client, report)
+        _started_ago(state, round_id, 200)
+        _push(client, report)
+        waiting = client.get(url).json()
+        assert waiting["status"] == "running", "an answer may still open a path"
+        assert (waiting["open_questions"], waiting["checked_without_path"]) == (1, True)
+        ended = _stop(client, round_id, conclude=True).json()
+        assert ended["status"] == "completed_no_path"
+        assert "без ответа" in ended["verdict_text"]
+
+
+def test_round_waits_until_the_lab_is_quiet(tmp_path: Path, inv: InventoryConfig) -> None:
+    with _lab(tmp_path, ApiSettings(report_wait_sec=0, settle_sec=12)) as (client, state):
+        _clean_baseline(client, inv)
+        client.get("/api/v1/lab")  # every open screen asks once a second
+        _push(client, _dev_report(inv, trusted=True))
+        client.get("/api/v1/lab")
+        baseline = str(_run_check_and_wait(client)["snapshot_id"])
+        body = {"baseline_snapshot_id": baseline}
+        refused = client.post("/api/v1/rounds", json=body, headers=OPERATOR_HEADERS)
+        assert (refused.status_code, refused.json()["error_code"]) == (409, "lab_settling")
+        assert state.live.settling_sec(0) == 0
+        assert 0 < state.live.settling_sec(12) <= 12

@@ -270,7 +270,7 @@ function roundView() {
   if (active) {
     round.elapsed_ms = counted;
     if (elapsed > 5000) {
-      Object.assign(round, { change_offset_ms: 5000, change_seen_ms: 5000 });
+      Object.assign(round, { change_offset_ms: 5000, checked_without_path: roundMode !== "new_path" && elapsed > 19000 });
       round.changes = roundMode === "new_path" ? ROUND_CHANGES : ROUND_CHANGES_NO_PATH;
       round.changed_fact_ids = round.changes.map((c) => c.fact_id);
       round.data_sources = ["auto"];

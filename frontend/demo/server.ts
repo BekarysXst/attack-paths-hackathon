@@ -41,6 +41,7 @@ interface StandState {
 
 const COMMAND_MS = 2000;
 const NOTICE_MS = 700;
+const CHECKED_MS = 13000;
 const REPORT_MS = 1600;
 const CHECK_MS = { reports: 1200, operations: 2000, done: 2800 };
 const ALARM_MS = 14000;
@@ -115,6 +116,7 @@ class DemoServer {
   private actions: LabAction[] = [];
   private checks = new Map<string, CheckRun>();
   private round: (JuryRound & { active: boolean }) | null = null;
+  private noticedAt = 0;
   private planted: string[] = [];
   private alarms: DecoyAlarm[] = [];
   private goal = "db_any";
@@ -255,7 +257,8 @@ class DemoServer {
     round.changes = factChanges(baseline.snapshot.facts, this.world(round.goal_id).report.snapshot.facts);
     const passed = Date.now() - Date.parse(round.started_at);
     round.change_offset_ms = round.changes.length === 0 ? null : (round.change_offset_ms ?? Math.max(0, passed - NOTICE_MS));
-    round.change_seen_ms = round.changes.length === 0 ? null : passed;
+    this.noticedAt = passed;
+    round.open_questions = this.world(round.goal_id).report.attention_items?.length ?? 0;
     round.changed_fact_ids = round.changes.map((c) => c.fact_id);
     round.data_sources = [...new Set(round.changes.map((c) => c.source))];
   }
@@ -292,7 +295,9 @@ class DemoServer {
       throw new Refusal(404, "not_found", "Раунд не найден");
     }
     const { active, ...view } = this.round;
-    return active ? { ...view, elapsed_ms: this.sinceChange(view) } : view;
+    const passed = Date.now() - Date.parse(view.started_at);
+    const checked = view.status === "running" && view.changes!.length > 0 && passed - this.noticedAt > CHECKED_MS;
+    return active ? { ...view, elapsed_ms: this.sinceChange(view), checked_without_path: checked } : view;
   }
 
   private startRound(baseline: string): JuryRound {

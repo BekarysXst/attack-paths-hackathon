@@ -4,22 +4,26 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from backend.api.attention import build_attention_items
+from backend.api.attention import open_questions
 from backend.api.errors import ApiProblem, bad_request, conflict, not_found
 from backend.api.publication import assemble_report, not_run_operations
 from backend.api.report_builder import with_paths_shown
 from backend.api.state import AppState
 from backend.contracts import (
+    AttackPath,
+    Fact,
     FactSource,
+    FactType,
     JuryRound,
     ModelEvaluationResult,
     OperationStatus,
     Report,
+    RoundChange,
     RoundEvent,
     RoundStartRequest,
     RoundStatus,
@@ -38,10 +42,9 @@ from backend.snapshots import (
 ACTIVE_STATUSES = (RoundStatus.RUNNING, RoundStatus.AWAITING_RENDER)
 COMPLETED_STATUSES = (RoundStatus.COMPLETED_WITHIN_LIMIT, RoundStatus.COMPLETED_OVER_LIMIT)
 _CLOCK_TOLERANCE_MS = 2000
-# A difference that comes later than this after the previous one is a new action of the jury.
-_SAME_ACTION_MS = 30_000
-# Every node reports within 10 seconds, so by then the consequences of a change are known.
-_CHECKED_MS = 12_000
+# Every node reports at least once in 10 seconds, so by then the consequences are known.
+_CHECKED_MS = 14_000
+_QUIET_MS = 4_000
 _MAX_EVENTS = 200
 _ALL_PATHS = 1_000_000
 _NEW_PATHS_SHOWN = 100
@@ -106,24 +109,78 @@ def _since_change(jury_round: JuryRound, elapsed_ms: int) -> int:
     return max(0, elapsed_ms - jury_round.change_offset_ms)
 
 
-def _change_offset_ms(
-    state: AppState, jury_round: JuryRound, node_ids: Collection[str], elapsed_ms: int
-) -> int:
-    """Latest moment when every changed node was still reporting its old state.
+def _last_old_reports(state: AppState, jury_round: JuryRound, elapsed_ms: int) -> Mapping[str, int]:
+    """For every node, the time of its report before the latest one, from the round start.
 
-    The real change came later, so the measured time is never shorter than the real one. Without
-    an earlier report of the node in this round the count starts from the start of the round.
+    A change that the latest report brings happened after that moment, so time counted from it is
+    never shorter than the real one. A node missing here has no earlier report in this round.
     """
     seen: dict[str, list[datetime]] = {}
     for head in state.db.list_report_heads_since(jury_round.started_at):
         seen.setdefault(head.node_id, []).append(min(head.reported_at, head.received_at))
-    offsets = []
-    for node_id in node_ids:
-        times = seen.get(node_id, [])
-        if len(times) < 2:
-            return 0
-        offsets.append(int((times[-2] - jury_round.started_at).total_seconds() * 1000))
-    return max(0, min([elapsed_ms, *offsets]))
+    started = jury_round.started_at
+    return {
+        node_id: max(0, min(elapsed_ms, int((times[-2] - started).total_seconds() * 1000)))
+        for node_id, times in seen.items()
+        if len(times) > 1
+    }
+
+
+def _change_offsets(
+    state: AppState,
+    jury_round: JuryRound,
+    changes: Sequence[RoundChange],
+    facts: Mapping[str, Fact],
+    elapsed_ms: int,
+) -> dict[str, int]:
+    """Earliest possible time of every automatic change, kept from the first time it was seen."""
+    known = {c.fact_id: c for c in jury_round.changes}
+    old_reports = _last_old_reports(state, jury_round, elapsed_ms)
+    offsets = {
+        c.fact_id: (
+            jury_round.change_offsets[c.fact_id]
+            if known.get(c.fact_id) == c and c.fact_id in jury_round.change_offsets
+            else old_reports.get(c.node_id, 0)
+        )
+        for c in changes
+        if c.source == FactSource.AUTO
+    }
+    # A node probes a new port only after it learns about it, so its previous report proves
+    # nothing: reachability is as old as the change of the node behind it.
+    for change in changes:
+        fact = facts.get(change.fact_id)
+        if change.fact_id not in offsets or fact is None or not _is_reachability(change):
+            continue
+        behind = [
+            offsets[c.fact_id]
+            for c in changes
+            if c.fact_id in offsets
+            and not _is_reachability(c)
+            and c.node_id in (fact.node_id, fact.target_node_id)
+        ]
+        offsets[change.fact_id] = min([offsets[change.fact_id], *behind])
+    return offsets
+
+
+def _is_reachability(change: RoundChange) -> bool:
+    return change.fact_type == FactType.NETWORK_REACHABILITY
+
+
+def _opened_at_ms(jury_round: JuryRound, new_paths: Sequence[AttackPath]) -> int:
+    """Start of the count for a found path: only the changes the path rests on matter.
+
+    A path could not exist before the last of them. If it rests on none (a removed restriction,
+    an answer of a person), the earliest change of the round is taken: never too short.
+    """
+    offsets = jury_round.change_offsets
+    earliest = min(offsets.values(), default=0)
+    return min(
+        (
+            max((offsets[f] for f in path.fact_ids if f in offsets), default=earliest)
+            for path in new_paths
+        ),
+        default=0,
+    )
 
 
 def _event(now: datetime, kind: str, message: str, snapshot_id: str | None = None) -> RoundEvent:
@@ -153,6 +210,14 @@ def _require_usable_baseline(
             "Нужна новая проверка"
         )
     current = state.live.observe(now)
+    wait = state.live.settling_sec(state.settings.settle_sec)
+    if wait > 0:
+        raise ApiProblem(
+            409,
+            "lab_settling",
+            "Узлы ещё сообщают о прошлом изменении стенда. Раунд начнётся через несколько секунд",
+            retry_after_sec=wait,
+        )
     if not current.all_fresh:
         raise _baseline_rejected(
             f"Сейчас нет свежих данных от узлов: {', '.join(current.silent_nodes)}. "
@@ -262,17 +327,38 @@ def _with_observation(
     events = list(jury_round.events)
     elapsed_ms = measure_elapsed(state, jury_round, moment).ms
     offset, seen = jury_round.change_offset_ms, jury_round.change_seen_ms
+    first = jury_round.change_first_ms
+    offsets: dict[str, int] = {}
+    questions = len(
+        open_questions(state.inventory, snapshot) - open_questions(state.inventory, baseline)
+    )
     if not diff.changes:
-        offset = seen = None
-    elif diff.changes != jury_round.changes:
+        offset = first = seen = None
+    else:
+        facts = {f.id: f for f in (*baseline.facts, *snapshot.facts)}
+        offsets = _change_offsets(state, jury_round, diff.changes, facts, elapsed_ms)
         fresh = [c for c in diff.changes if c not in jury_round.changes]
-        by_agents = {c.node_id for c in fresh if c.source == FactSource.AUTO}
-        if offset is None or seen is None:
+        if offset is None or first is None:
             # A manual fact alone has no time of its own: count from the start of the round.
-            offset = _change_offset_ms(state, jury_round, by_agents, elapsed_ms) if by_agents else 0
-        elif by_agents and elapsed_ms - seen > _SAME_ACTION_MS:
-            offset = _change_offset_ms(state, jury_round, by_agents, elapsed_ms)
-        seen = elapsed_ms
+            offset = min(offsets.values(), default=0)
+            first = elapsed_ms
+        elif not jury_round.open_questions:
+            later = [
+                offsets[c.fact_id]
+                for c in fresh
+                if c.fact_id in offsets and not _is_reachability(c) and offsets[c.fact_id] > first
+            ]
+            if later:  # surely made after the previous change was seen: a new action
+                offset, first = min(later), elapsed_ms
+        if fresh or seen is None or len(diff.changes) != len(jury_round.changes):
+            seen = elapsed_ms
+    checked = (
+        first is not None
+        and seen is not None
+        and elapsed_ms - first >= _CHECKED_MS
+        and elapsed_ms - seen >= _QUIET_MS
+        and snapshot.completeness == SnapshotCompleteness.COMPLETE
+    )
     counted = jury_round.model_copy(update={"change_offset_ms": offset})
     if diff.changes != jury_round.changes:
         message = (
@@ -295,7 +381,11 @@ def _with_observation(
         update={
             "changes": diff.changes,
             "change_offset_ms": offset,
+            "change_offsets": offsets,
+            "change_first_ms": first,
             "change_seen_ms": seen,
+            "checked_without_path": checked,
+            "open_questions": questions,
             "changed_fact_ids": diff.fact_ids,
             "data_sources": sorted(sources, key=lambda s: s.value),
             "manual_actions": actions,
@@ -305,13 +395,15 @@ def _with_observation(
 
 
 def _as_detected(
-    jury_round: JuryRound, snapshot_id: str, new_path_ids: Collection[str]
+    jury_round: JuryRound, snapshot_id: str, new_paths: Sequence[AttackPath]
 ) -> JuryRound:
     now = utc_now()
+    new_path_ids = {p.id for p in new_paths}
     return jury_round.model_copy(
         update={
             "status": RoundStatus.AWAITING_RENDER,
-            "change_offset_ms": jury_round.change_offset_ms or 0,
+            "change_offset_ms": _opened_at_ms(jury_round, new_paths),
+            "checked_without_path": False,
             "detected_snapshot_id": snapshot_id,
             "detected_at": now,
             "new_path_ids": sorted(new_path_ids),
@@ -367,12 +459,12 @@ def track_round_change(
                 )
             }
         )
-        new_paths = {p.id for p in result.confirmed_paths} - known
+        new_paths = [p for p in result.confirmed_paths if p.id not in known]
         if new_paths:
             report = with_paths_shown(
                 assemble_report(state, snapshot, not_run_operations(state.inventory)),
                 state.inventory,
-                [p for p in result.confirmed_paths if p.id in new_paths][:_NEW_PATHS_SHOWN],
+                new_paths[:_NEW_PATHS_SHOWN],
             )
             with state.db.transaction():
                 state.db.save_snapshot_with_report(
@@ -381,8 +473,11 @@ def track_round_change(
                 state.db.update_round(_as_detected(updated, snapshot.id, new_paths))
             return
         elapsed_ms = measure_elapsed(state, updated, moment).ms
-        if _since_change(updated, elapsed_ms) > updated.limit_ms and _nothing_opened(
-            state, updated, baseline, snapshot
+        if (
+            updated.checked_without_path
+            and _since_change(updated, elapsed_ms) > updated.limit_ms
+            and not updated.open_questions
+            and not updated.new_conditional_path_ids
         ):
             updated = _without_new_path(
                 updated,
@@ -392,19 +487,6 @@ def track_round_change(
             )
         if updated != active:
             state.db.update_round(updated)
-
-
-def _nothing_opened(
-    state: AppState, jury_round: JuryRound, baseline: Snapshot, snapshot: Snapshot
-) -> bool:
-    """The change is seen, every node is heard, and nothing waits for an answer of a person."""
-    if jury_round.change_offset_ms is None or jury_round.new_conditional_path_ids:
-        return False
-    if snapshot.completeness != SnapshotCompleteness.COMPLETE:
-        return False
-    asked_before = {i.id for i in build_attention_items(state.inventory, baseline)}
-    asked_now = {i.id for i in build_attention_items(state.inventory, snapshot)}
-    return asked_now <= asked_before
 
 
 def _without_new_path(
@@ -437,10 +519,10 @@ def advance_round_with_report(state: AppState, snapshot: Snapshot, report: Repor
         if baseline is None:
             return
         known, _ = _baseline_path_ids(state, baseline)
-        new_paths = {p.id for p in _evaluate(state, snapshot).confirmed_paths} - known
+        new_paths = [p for p in _evaluate(state, snapshot).confirmed_paths if p.id not in known]
         if not new_paths:
             return
-        if not new_paths & {p.id for p in report.confirmed_paths}:
+        if not {p.id for p in new_paths} & {p.id for p in report.confirmed_paths}:
             # The saved report cannot show them: publish one that does.
             track_round_change(state, source=FactSource.AUTO)
             return
@@ -529,30 +611,16 @@ def mark_shown(
 
 def _conclude(state: AppState, jury_round: JuryRound, moment: Moment) -> JuryRound:
     """End a round whose change is checked and opens nothing; the server decides if it is so."""
-    baseline = state.db.get_snapshot(jury_round.baseline_snapshot_id)
-    snapshot = SnapshotService.build_snapshot(
-        state.db, state.inventory, state.weights, goal_id=jury_round.goal_id, now=moment.wall
-    )
-    elapsed_ms = measure_elapsed(state, jury_round, moment).ms
-    if (
-        jury_round.status != RoundStatus.RUNNING
-        or baseline is None
-        or jury_round.change_seen_ms is None
-        or elapsed_ms - jury_round.change_seen_ms < _CHECKED_MS
-        or not _nothing_opened(state, jury_round, baseline, snapshot)
-    ):
+    if jury_round.status != RoundStatus.RUNNING or not jury_round.checked_without_path:
         raise conflict("Проверка изменения ещё не закончена. Подождите или остановите раунд")
-    return _without_new_path(
-        jury_round,
-        _since_change(jury_round, elapsed_ms),
-        "Изменение проверено: новых путей до цели нет",
-        moment,
-    )
+    text = "Изменение проверено: новых путей до цели нет"
+    if jury_round.open_questions or jury_round.new_conditional_path_ids:
+        text = "Изменение проверено: подтверждённых новых путей нет, вопрос остался без ответа"
+    elapsed_ms = measure_elapsed(state, jury_round, moment).ms
+    return _without_new_path(jury_round, _since_change(jury_round, elapsed_ms), text, moment)
 
 
-def stop_round(
-    state: AppState, round_id: str, reason: str, *, conclude: bool = False
-) -> JuryRound:
+def stop_round(state: AppState, round_id: str, reason: str, *, conclude: bool = False) -> JuryRound:
     """End an active round that has no path to show; the record stays in history."""
     with state.round_lock:
         jury_round = state.db.get_round(round_id)

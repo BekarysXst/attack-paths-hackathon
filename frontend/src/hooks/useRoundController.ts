@@ -176,7 +176,8 @@ export function useRoundController(
         decideBaseline(mainReport, trusted) === "use_current" && mainReport
           ? mainReport.snapshot_id
           : await takeFresh("Сначала снимаем свежее исходное состояние стенда");
-      for (let tries = 0; baseline; tries += 1) {
+      let retakes = 0;
+      for (let waits = 0; baseline; ) {
         try {
           setPreparing("Запускаем отсчёт");
           const started = await api.startRound({
@@ -187,15 +188,23 @@ export function useRoundController(
           setRound(started);
           return;
         } catch (err) {
+          if (err instanceof ApiError && err.errorCode === "lab_settling" && waits < 20) {
+            waits += 1;
+            setPreparing("Ждём, пока узлы сообщат о прошлом изменении");
+            await new Promise((done) => window.setTimeout(done, 1000));
+            continue;
+          }
           const canRetake =
             err instanceof ApiError &&
             !err.isForbidden &&
             !err.isUnavailable &&
             err.errorCode !== "conflict" && // Раунд уже идёт: новый снимок тут не поможет.
-            tries === 0;
+            err.errorCode !== "lab_settling" &&
+            retakes === 0;
           if (!canRetake) {
             throw err;
           }
+          retakes += 1;
           baseline = await takeFresh(
             "Сервер не принял прежний снимок как исходный, снимаем новый"
           );

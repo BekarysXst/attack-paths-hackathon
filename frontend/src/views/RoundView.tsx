@@ -13,7 +13,7 @@ import type { LabStore } from "../hooks/useLab";
 import type { RoundController } from "../hooks/useRoundController";
 import { formatRoundDuration } from "../lib/duration";
 import { countOf, formatTime, shortenIds } from "../lib/format";
-import { decideBaseline, displayablePathIds, isCheckedWithoutPath, isRoundActive } from "../lib/round";
+import { decideBaseline, displayablePathIds, isCheckedWithoutPath, isRoundActive, waitsForAnswer } from "../lib/round";
 import { describeChanges, humanize } from "../lib/words";
 import { OnStage } from "../scene/stage";
 
@@ -36,8 +36,8 @@ export function RoundView({ store, actions, controller, canOperate, onRefused }:
   const active = isRoundActive(round);
   const weaknesses = canOperate ? <WeaknessPanel actions={actions} /> : null;
   // Пока пути нет, кнопки нужны под рукой; потом главное место занимает найденный путь.
-  const questions = store.report?.attention_items?.length ?? 0;
-  const checked = round !== null && isCheckedWithoutPath(round, questions);
+  const checked = round !== null && isCheckedWithoutPath(round);
+  const asking = checked && round !== null && waitsForAnswer(round);
   const conclude = async () => {
     setConcludeError(await controller.stop("Изменение проверено, новых путей нет", true));
   };
@@ -59,7 +59,7 @@ export function RoundView({ store, actions, controller, canOperate, onRefused }:
       ) : (
         <>
           <section
-            className={`verdict round-side verdict-${checked ? "ok" : roundTone(round)}`}
+            className={`verdict round-side verdict-${asking ? "warn" : checked ? "ok" : roundTone(round)}`}
             aria-label="Время раунда"
           >
             <RoundState round={round} checked={checked} />
@@ -68,7 +68,7 @@ export function RoundView({ store, actions, controller, canOperate, onRefused }:
             {checked && canOperate && (
               <button type="button" className="btn btn-light btn-big btn-wide" onClick={() => void conclude()}>
                 <Check size={18} aria-hidden="true" />
-                Закончить раунд с этим итогом
+                {asking ? "Закончить без ответа" : "Закончить раунд с этим итогом"}
               </button>
             )}
             {checked && concludeError && <p role="alert">{concludeError}</p>}
@@ -231,7 +231,11 @@ function RoundState({ round, checked }: { round: JuryRound; checked: boolean }) 
   };
   return (
     <h1 className="round-state" aria-live="assertive">
-      {checked ? "Проверено: новых путей нет" : states[round.status]}
+      {checked
+        ? waitsForAnswer(round)
+          ? "Нужен ответ человека"
+          : "Проверено: новых путей нет"
+        : states[round.status]}
     </h1>
   );
 }
@@ -390,6 +394,14 @@ function Foreseen({ round }: { round: JuryRound }) {
 function NoPathYet({ round, checked, store }: { round: JuryRound; checked: boolean; store: LabStore }) {
   if (round.status === "awaiting_render") {
     return <Notice tone="danger" title="Сервер нашёл новый путь. Загружаем его на экран…" live="status" />;
+  }
+  if (checked && waitsForAnswer(round)) {
+    return (
+      <Notice tone="warn" title="Подтверждённых новых путей нет, но остался вопрос" live="status">
+        Если ответ «да», нажмите подходящую кнопку выше, и путь появится сам. Если «нет», закончите
+        раунд без ответа.
+      </Notice>
+    );
   }
   if (checked || round.status === "completed_no_path") {
     return (

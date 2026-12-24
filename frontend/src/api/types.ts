@@ -514,7 +514,8 @@ export interface JuryRound {
   /** Прошло от изменения стенда; пока изменений нет, ноль. */
   elapsed_ms?: number | null;
   change_offset_ms?: number | null;
-  change_seen_ms?: number | null;
+  checked_without_path?: boolean;
+  open_questions?: number;
   stop_reason?: string | null;
   data_sources: FactSource[];
   manual_actions: string[];

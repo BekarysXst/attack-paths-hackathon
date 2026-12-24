@@ -416,8 +416,21 @@ class JuryRound(StrictModel):
         description="Когда после старта раунда началось изменение: последний момент, в который "
         "узел ещё сообщал прежнее состояние. Пока изменений нет, пусто",
     )
+    change_offsets: dict[str, int] = Field(
+        default_factory=dict, description="То же для каждого изменённого факта, по его ID"
+    )
+    change_first_ms: int | None = Field(
+        default=None, description="Когда замечено первое отличие текущего изменения"
+    )
     change_seen_ms: int | None = Field(
         default=None, description="Когда после старта раунда замечено последнее отличие"
+    )
+    checked_without_path: bool = Field(
+        default=False,
+        description="После изменения отчитались все узлы, подтверждённого нового пути нет",
+    )
+    open_questions: int = Field(
+        default=0, description="Сколько вопросов к человеку появилось и ждёт ответа"
     )
     stop_reason: str | None = None
     data_sources: list[FactSource] = Field(default_factory=list)

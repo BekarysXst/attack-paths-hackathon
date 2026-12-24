@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { monotonicNow } from "../hooks/useLab";
-import { isCounting, isRoundActive, roundElapsedMs, RoundReading } from "../lib/round";
+import { isCheckedWithoutPath, isCounting, isRoundActive, roundElapsedMs, RoundReading } from "../lib/round";
 
 export function clockText(ms: number): string {
   const total = Math.floor(ms / 1000);
@@ -40,6 +40,8 @@ export function RoundClock({ reading }: { reading: RoundReading }) {
         <p>
           {!isCounting(reading.round)
             ? `Отсчёт пойдёт, как только стенд изменится. Лимит ${clockText(limit)}`
+            : isCheckedWithoutPath(reading.round)
+            ? "Все узлы отчитались. Пока раунд не закончен, время идёт"
             : left > 0
             ? `Лимит ${clockText(limit)}, осталось ${clockText(left)}`
             : `Лимит ${clockText(limit)} превышен, отсчёт продолжается`}

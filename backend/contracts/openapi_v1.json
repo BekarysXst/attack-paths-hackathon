@@ -1889,6 +1889,18 @@
             "title": "Baseline Snapshot Id",
             "type": "string"
           },
+          "change_first_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Когда замечено первое отличие текущего изменения",
+            "title": "Change First Ms"
+          },
           "change_offset_ms": {
             "anyOf": [
               {
@@ -1900,6 +1912,14 @@
             ],
             "description": "Когда после старта раунда началось изменение: последний момент, в который узел ещё сообщал прежнее состояние. Пока изменений нет, пусто",
             "title": "Change Offset Ms"
+          },
+          "change_offsets": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "То же для каждого изменённого факта, по его ID",
+            "title": "Change Offsets",
+            "type": "object"
           },
           "change_seen_ms": {
             "anyOf": [
@@ -1926,6 +1946,12 @@
             },
             "title": "Changes",
             "type": "array"
+          },
+          "checked_without_path": {
+            "default": false,
+            "description": "После изменения отчитались все узлы, подтверждённого нового пути нет",
+            "title": "Checked Without Path",
+            "type": "boolean"
           },
           "data_sources": {
             "items": {
@@ -2020,6 +2046,12 @@
             },
             "title": "New Path Ids",
             "type": "array"
+          },
+          "open_questions": {
+            "default": 0,
+            "description": "Сколько вопросов к человеку появилось и ждёт ответа",
+            "title": "Open Questions",
+            "type": "integer"
           },
           "shown_at": {
             "anyOf": [

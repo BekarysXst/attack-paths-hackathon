@@ -74,6 +74,7 @@ class ApiSettings:
     operator_code: str | None = field(default=None, repr=False)
     cors_origins: tuple[str, ...] = ()
     ui_actions: bool = False
+    settle_sec: float = 0.0
     trusted_proxies: tuple[str, ...] = ("frontend",)
 
     @classmethod
@@ -84,6 +85,7 @@ class ApiSettings:
         keep = _env_number(src, "AGENT_REPORTS_KEEP")
         max_body = _env_number(src, "MAX_BODY_BYTES")
         max_report = _env_number(src, "MAX_REPORT_BYTES")
+        settle = _env_number(src, "SETTLE_SEC")
         origins = tuple(o.strip() for o in src.get("CORS_ORIGINS", "").split(",") if o.strip())
         proxies = tuple(
             p.strip() for p in src.get("TRUSTED_PROXIES", "frontend").split(",") if p.strip()
@@ -104,6 +106,7 @@ class ApiSettings:
             ),
             cors_origins=origins,
             ui_actions=_env_bool(src, "UI_ACTIONS", False),
+            settle_sec=12.0 if settle is None else settle,
             trusted_proxies=proxies,
         )
 

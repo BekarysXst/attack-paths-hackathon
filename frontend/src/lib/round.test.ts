@@ -5,6 +5,7 @@ import {
   PaintEnvironment,
   roundElapsedMs,
   snapshotToShow,
+  waitsForAnswer,
   waitUntilPainted,
 } from "./round";
 import { path, report, round } from "./testData";
@@ -31,17 +32,16 @@ describe("roundElapsedMs", () => {
 });
 
 describe("изменение без нового пути", () => {
-  const seen = { elapsed_ms: 15000, change_offset_ms: 4000, change_seen_ms: 5000 };
-
-  it("итог предлагается, когда успели отчитаться все узлы", () => {
-    expect(isCheckedWithoutPath(round(seen), 0)).toBe(true);
-    expect(isCheckedWithoutPath(round({ ...seen, elapsed_ms: 9000 }), 0)).toBe(false);
+  it("итог предлагается, только когда сервер всё проверил", () => {
+    expect(isCheckedWithoutPath(round({ checked_without_path: true }))).toBe(true);
+    expect(isCheckedWithoutPath(round())).toBe(false);
+    expect(isCheckedWithoutPath(round({ status: "cancelled", checked_without_path: true }))).toBe(false);
   });
 
-  it("вопрос к человеку или условный путь не дают закончить раунд", () => {
-    expect(isCheckedWithoutPath(round(seen), 1)).toBe(false);
-    expect(isCheckedWithoutPath(round({ ...seen, new_conditional_path_ids: ["c1"] }), 0)).toBe(false);
-    expect(isCheckedWithoutPath(round(), 0)).toBe(false);
+  it("вопрос к человеку и условный путь ждут ответа", () => {
+    expect(waitsForAnswer(round())).toBe(false);
+    expect(waitsForAnswer(round({ open_questions: 1 }))).toBe(true);
+    expect(waitsForAnswer(round({ new_conditional_path_ids: ["c1"] }))).toBe(true);
   });
 });
 
