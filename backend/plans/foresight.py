@@ -32,12 +32,20 @@ from backend.contracts.config_schemas import (
 from backend.contracts.domain import AttackPath, Fact, ModelEvaluationResult, Snapshot
 from backend.model.edges import State, build_attack_graph, short_key
 from backend.model.engine import evaluate_model
-from backend.model.facts_index import FactsIndex, build_index, text_attr
+from backend.model.facts_index import (
+    FactsIndex,
+    build_index,
+    credential_port,
+    group_nodes_of,
+    text_attr,
+)
 from backend.model.provenance import goal_reachable
 from backend.plans.effects import apply_measures_to_facts, broken_operations
 
 DEFAULT_USER = "ops"
+NEW_SERVICE_PORT = 9000
 PATHS_SHOWN = 5
+_EVERYWHERE = ("0.0.0.0", "*", "::")
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,12 +102,50 @@ class _Builder:
 
     def users(self, node: str) -> list[str]:
         """Accounts one could log into: observed ones, otherwise the usual account; and root."""
-        known = [
-            user
-            for user, fact in sorted(self.index.accounts.get(node, {}).items())
-            if text_attr(fact, "pwd_login") != "nologin"
+        accounts = self.index.accounts.get(node)
+        if not accounts:
+            return [DEFAULT_USER, "root"]
+        known = [u for u, f in sorted(accounts.items()) if f.attributes.get("login_shell") is True]
+        return list(dict.fromkeys([*known, "root"]))
+
+    def is_admin(self, node: str, user: str) -> bool:
+        account = self.index.accounts.get(node, {}).get(user)
+        return user == "root" or (
+            account is not None and account.attributes.get("is_admin") is True
+        )
+
+    def password_works(self, group: Fact, node: str) -> bool:
+        """Whether the account of this group can still log into the node with its password."""
+        user, accounts = text_attr(group, "target_user"), self.index.accounts.get(node)
+        if not user or not accounts:
+            return True
+        account = accounts.get(user)
+        return (
+            account is not None
+            and account.attributes.get("login_shell") is not False
+            and text_attr(account, "pwd_login") != "locked"
+        )
+
+    def moved_in(self, node: str, network: str) -> list[Fact]:
+        """Services of the node that listen on every address appear in a newly joined network."""
+        ids = {i for (n, _), s in self.index.services.items() if n == node for i in s.fact_ids}
+        listeners = [
+            f for f in self.facts if f.id in ids and f.attributes.get("bind_address") in _EVERYWHERE
         ]
-        return list(dict.fromkeys([*(known or [DEFAULT_USER]), "root"]))
+        shown = [
+            f.model_copy(
+                update={
+                    "id": f"if-{network}-{f.id}",
+                    "attributes": {**f.attributes, "zones": [network]},
+                }
+            )
+            for f in listeners
+        ]
+        ports = sorted({int(f.attributes["port"]) for f in listeners})
+        return [
+            *shown,
+            *(f for port in ports for f in self.reach(self.members(network), node, port, network)),
+        ]
 
     def key_of(self, node: str) -> tuple[str, bool]:
         """Key that already lies on the node, or a new one when there is none."""
@@ -185,7 +231,12 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                 trust = make.fact(
                     FactType.SSH_KEY_TRUST,
                     target,
-                    {"target_user": user, "key_id": key_id, "from_restrictions": []},
+                    {
+                        "target_user": user,
+                        "target_is_admin": make.is_admin(target, user),
+                        "key_id": key_id,
+                        "from_restrictions": [],
+                    },
                 )
                 keep(
                     "grant_key",
@@ -196,11 +247,7 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                     other=source,
                 )
 
-    for key_id, holders in sorted(index.key_holders.items()):
-        if any(fact.attributes.get("origin") == "decoy" for _, _, fact in holders):
-            continue
-        where = {node for node, _, _ in holders}
-        label = short_key(holders[0][2])
+    def keep_copies(key_id: str, label: str, where: set[str]) -> None:
         for target in nodes:
             if target not in where:
                 copied = make.fact(
@@ -216,8 +263,18 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                     _digest(key_id),
                 )
 
+    for key_id, holders in sorted(index.key_holders.items()):
+        if any(fact.attributes.get("origin") == "decoy" for _, _, fact in holders):
+            continue
+        where = {node for node, needs_admin, _ in holders if not needs_admin}
+        keep_copies(key_id, short_key(holders[0][2]), where)
+    # A trusted key whose private half is nowhere on the stand waits for somebody to bring it.
+    for trust in index.key_trusts:
+        if text_attr(trust, "key_id") not in index.key_holders:
+            keep_copies(text_attr(trust, "key_id"), short_key(trust), set())
+
     grouped = [
-        set(f.attributes.get("nodes") or []) | {f.node_id, f.target_node_id}
+        {n for n in group_nodes_of(f, index.nodes) if make.password_works(f, n)}
         for f in index.password_groups
     ]
     for i, first in enumerate(nodes):
@@ -249,10 +306,10 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
             )
         for network in sorted(index.model_networks):
             inside = network in index.networks_of(node)
-            if inside and node != start:
-                closed = [p for p in ports if network not in index.services[(node, p)].zones]
-                port = closed[0] if closed else 22
-                if closed or not ports:
+            # A silent node may already have SSH open there: nothing to imagine without its report.
+            if inside and node != start and node in index.reported_nodes:
+                port = ports[0] if ports else (2222 if (node, 22) in index.services else 22)
+                if not any(network in index.services[(node, p)].zones for p in ports):
                     known = index.services.get((node, port))
                     listener = make.fact(
                         FactType.OPEN_PORT,
@@ -262,9 +319,12 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                             "service": "ssh",
                             "zones": [network],
                             "password_authentication": (
-                                known.password_authentication if known else False
+                                # sshd accepts passwords unless its settings say otherwise.
+                                known.password_authentication if known else True
                             ),
-                            "pubkey_authentication": True,
+                            "pubkey_authentication": (
+                                known.pubkey_authentication if known else True
+                            ),
                             "permit_root_login": (
                                 known.permit_root_login if known else "prohibit-password"
                             ),
@@ -289,18 +349,26 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                     "join_network",
                     f"Подключить {node} к сети {network}",
                     node,
-                    _add(*opened),
+                    _add(*opened, *make.moved_in(node, network)),
                     network,
                 )
 
-    saved = {(f.node_id, f.target_node_id) for f in index.stored_credentials}
+    saved = {
+        (
+            f.node_id,
+            f.target_node_id or text_attr(f, "target_node"),
+            text_attr(f, "target_service", "ssh").lower(),
+        )
+        for f in index.stored_credentials
+    }
+    holes = {(v.node_id, credential_port(v, "http")) for v in index.simulated_vulns}
     for (target, port), service in sorted(index.services.items()):
         if not service.zones:
             continue
         name = "ssh" if service.is_ssh else service.service
         if name in ("ssh", "db"):
             for source in nodes:
-                if source in (target,) or (source, target) in saved:
+                if source in (target,) or (source, target, name) in saved:
                     continue
                 access = make.fact(
                     FactType.STORED_CREDENTIAL,
@@ -330,7 +398,7 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                     "target_port": port,
                 },
             )
-            if not any(v.node_id == target for v in index.simulated_vulns):
+            if (target, port) not in holes:
                 keep(
                     "vulnerable_service",
                     f"Уязвимая служба на {target}:{port} (имитация)",
@@ -338,6 +406,32 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                     _add(hole),
                     str(port),
                 )
+    for node in nodes:
+        networks = sorted(index.networks_of(node) & index.model_networks)
+        if node == start or not networks:
+            continue
+        port = next(p for p in range(NEW_SERVICE_PORT, 65536) if (node, p) not in index.services)
+        listener = make.fact(
+            FactType.OPEN_PORT, node, {"port": port, "service": "tcp", "zones": networks}
+        )
+        hole = make.fact(
+            FactType.SIMULATED_VULN,
+            node,
+            {
+                "scenario_name": f"IF-{node}-new",
+                "target_service": "tcp",
+                "target_port": port,
+                "grants_access_level": "any",
+            },
+        )
+        reach = [f for net in networks for f in make.reach(make.members(net), node, port, net)]
+        keep(
+            "vulnerable_service",
+            f"Запустить на {node} новую службу без пароля (имитация)",
+            node,
+            _add(listener, hole, *reach),
+            "new",
+        )
     return [found[change_id] for change_id in sorted(found)]
 
 

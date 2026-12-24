@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +13,7 @@ from test_actions import lab as lab
 
 from backend.api.state import AppState
 from backend.contracts import (
+    AgentNodeReport,
     AttackPath,
     Fact,
     FactSource,
@@ -29,7 +31,8 @@ from backend.plans import (
     foresee,
     paths_after_change,
 )
-from backend.plans.foresight import list_changes
+from backend.plans.foresight import Change, _digest, list_changes
+from backend.snapshots import SnapshotService
 
 ROOT = Path(__file__).resolve().parent.parent
 INVENTORY = load_inventory_config(ROOT / "config" / "inventory.yaml")
@@ -206,3 +209,309 @@ def test_real_snapshots_hold_no_secrets(closed: Snapshot) -> None:
     kinds = {f.fact_type for f in closed.facts}
     assert FactType.SSH_KEY_TRUST in kinds
     assert "PRIVATE KEY" not in closed.model_dump_json()
+
+
+# ------------------------------------------------------------------ the same change made for real
+
+
+def _reports(snapshot: Snapshot) -> dict[str, AgentNodeReport]:
+    """Reports the agents would send for this stand: the same data, before it becomes facts."""
+    reports = {}
+    for node in INVENTORY.nodes:
+        facts = [f for f in snapshot.facts if f.source == FactSource.AUTO and f.node_id == node.id]
+
+        def of(kind: FactType, *names: str, facts: list[Fact] = facts) -> list[dict[str, Any]]:
+            return [
+                {n: f.attributes[n] for n in names if n in f.attributes}
+                for f in facts
+                if f.fact_type == kind
+            ]
+
+        ssh = [
+            f.attributes
+            for f in facts
+            if f.fact_type == FactType.OPEN_PORT and f.attributes["service"] == "ssh"
+        ]
+        reports[node.id] = AgentNodeReport.model_validate(
+            {
+                "node_id": node.id,
+                "agent_id": node.agent_id,
+                "reported_at": snapshot.completed_at,
+                "listening_services": of(
+                    FactType.OPEN_PORT, "port", "service", "bind_address", "zones"
+                ),
+                "sshd_config": {
+                    "running": bool(ssh),
+                    "ports": [a["port"] for a in ssh],
+                    "password_authentication": ssh[0]["password_authentication"] if ssh else True,
+                    "pubkey_authentication": True,
+                    "permit_root_login": (
+                        ssh[0]["permit_root_login"] if ssh else "prohibit-password"
+                    ),
+                },
+                "authorized_keys": of(
+                    FactType.SSH_KEY_TRUST,
+                    "target_user",
+                    "target_is_admin",
+                    "key_id",
+                    "key_comment",
+                    "from_restrictions",
+                    "source_path",
+                ),
+                "public_key_identities": of(
+                    FactType.SSH_KEY_IDENTITY,
+                    "user",
+                    "key_id",
+                    "key_comment",
+                    "requires_admin",
+                    "origin",
+                ),
+                "local_accounts": of(
+                    FactType.LOCAL_ACCOUNT, "user", "is_admin", "login_shell", "pwd_login"
+                ),
+            }
+        )
+    return reports
+
+
+def _collected(snapshot: Snapshot, reports: dict[str, AgentNodeReport]) -> Snapshot:
+    """Snapshot of these reports; every node probes every listener it shares a network with."""
+    networks = {
+        n.id: set(n.app_networks) | {z for s in reports[n.id].listening_services for z in s.zones}
+        for n in INVENTORY.nodes
+    }
+    for f in snapshot.facts:
+        if f.fact_type == FactType.NETWORK_REACHABILITY and f.attributes["reachable"]:
+            networks[f.node_id].add(str(f.attributes["network"]))
+    for node, extra in JOINED.items():
+        networks[node].add(extra)
+    facts = [f for f in snapshot.facts if f.source != FactSource.AUTO]
+    for node, report in reports.items():
+        peers = [
+            {
+                "network": zone,
+                "target_node": other,
+                "port": svc.port,
+                "service": svc.service,
+                "reachable": True,
+            }
+            for other, known in reports.items()
+            if other != node
+            for svc in known.listening_services
+            for zone in svc.zones
+            if zone in networks[node]
+        ]
+        full = AgentNodeReport.model_validate({**report.model_dump(), "peer_reachability": peers})
+        facts += SnapshotService.agent_report_to_facts(full, fresh=True)
+    return snapshot.model_copy(update={"facts": facts})
+
+
+JOINED: dict[str, str] = {}
+
+
+def _manual(snapshot: Snapshot, kind: FactType, node: str, target: str, **attrs: Any) -> Fact:
+    hole = kind == FactType.SIMULATED_VULN
+    return Fact(
+        id=f"operator-{kind.value}-{node}-{target}",
+        fact_type=kind,
+        node_id=node,
+        target_node_id=target,
+        subject="Указал владелец стенда",
+        rationale="проверка",
+        attributes=attrs,
+        source=FactSource.MANUAL,
+        is_simulation=hole,
+        scenario_name="Служба без пароля" if hole else None,
+        observed_at=snapshot.completed_at,
+    )
+
+
+def _made_for_real(snapshot: Snapshot, change: Change) -> Snapshot:
+    """What the agents and the operator would report after a person did exactly this."""
+    reports = {n: r.model_dump(mode="json") for n, r in _reports(snapshot).items()}
+    manual: list[Fact] = []
+    node, other, details = change.node_id, change.other_node_id, change.id.split(".")[2:]
+    mine = reports[node]
+    JOINED.clear()
+    listener = {"service": "ssh", "protocol": "tcp", "bind_address": "0.0.0.0"}
+    if change.kind == "grant_key":
+        key = {"user": "ops", "key_id": f"SHA256:made-on-{other}", "origin": "ssh_dir"}
+        reports[str(other)]["public_key_identities"].append(key)
+        admin = any(a["user"] == details[1] and a["is_admin"] for a in mine["local_accounts"])
+        mine["authorized_keys"].append(
+            {"target_user": details[1], "key_id": key["key_id"], "target_is_admin": admin}
+        )
+    elif change.kind == "copy_key":
+        known = {
+            k["key_id"]
+            for r in reports.values()
+            for k in [*r["public_key_identities"], *r["authorized_keys"]]
+        }
+        (key_id,) = [k for k in known if _digest(k) == details[0]]
+        mine["public_key_identities"].append({"user": "ops", "key_id": key_id, "origin": "ssh_dir"})
+    elif change.kind == "same_password":
+        group = {"group_id": "grp-real", "nodes": [node, other], "target_service": "ssh"}
+        manual.append(_manual(snapshot, FactType.PASSWORD_REUSE, node, str(other), **group))
+    elif change.kind == "allow_password":
+        mine["sshd_config"]["password_authentication"] = True
+    elif change.kind == "open_ssh":
+        zones = next(n.app_networks for n in INVENTORY.nodes if n.id == node)
+        old = [s for s in mine["listening_services"] if s["service"] == "ssh"]
+        taken = {s["port"] for s in mine["listening_services"]} - {s["port"] for s in old}
+        port = old[0]["port"] if old else 2222 if 22 in taken else 22
+        mine["listening_services"] = [s for s in mine["listening_services"] if s not in old]
+        zones = [z for z in zones if z == details[0] or any(z in s["zones"] for s in old)]
+        mine["listening_services"].append({**listener, "port": port, "zones": zones})
+        mine["sshd_config"] = {**mine["sshd_config"], "running": True, "ports": [port]}
+    elif change.kind == "join_network":
+        JOINED[node] = details[0]
+        for svc in mine["listening_services"]:
+            if svc["bind_address"] == "0.0.0.0":
+                svc["zones"].append(details[0])
+    elif change.kind == "save_access":
+        service = "db" if details[1] == "5432" else "ssh"
+        access = {"cred_id": "c", "target_service": service, "target_port": int(details[1])}
+        manual.append(_manual(snapshot, FactType.STORED_CREDENTIAL, node, str(other), **access))
+    else:
+        assert change.kind == "vulnerable_service"
+        port = 6379 if details[0] == "new" else int(details[0])
+        if details[0] == "new":
+            zones = next(n.app_networks for n in INVENTORY.nodes if n.id == node)
+            mine["listening_services"].append(
+                {**listener, "service": "redis", "port": port, "zones": zones}
+            )
+        hole = {"target_service": "redis", "target_port": port, "grants_access_level": "any"}
+        manual.append(_manual(snapshot, FactType.SIMULATED_VULN, node, node, **hole))
+    after = _collected(snapshot, {n: AgentNodeReport.model_validate(r) for n, r in reports.items()})
+    return after.model_copy(update={"facts": [*after.facts, *manual]})
+
+
+def _ssh_admin_on_bak(snapshot: Snapshot) -> Snapshot:
+    """Somebody made `ops` an administrator of `bak` and cut `db` out of every wildcard but SSH."""
+    facts = [
+        f.model_copy(update={"attributes": {**f.attributes, "is_admin": True}})
+        if f.fact_type == FactType.LOCAL_ACCOUNT
+        and (f.node_id, f.attributes["user"]) == ("bak", "ops")
+        else f
+        for f in snapshot.facts
+    ]
+    return snapshot.model_copy(update={"facts": facts})
+
+
+def _database_listens_everywhere(snapshot: Snapshot) -> Snapshot:
+    """The database accepts any address and `ws` keeps access to it: only the network is missing."""
+    facts = [
+        f.model_copy(update={"attributes": {**f.attributes, "bind_address": "0.0.0.0"}})
+        if f.fact_type == FactType.OPEN_PORT and f.node_id == "db"
+        else f
+        for f in snapshot.facts
+    ]
+    saved = {"cred_id": "ws-db", "target_service": "db", "target_port": 5432}
+    facts.append(_manual(snapshot, FactType.STORED_CREDENTIAL, "ws", "db", **saved))
+    return snapshot.model_copy(update={"facts": facts})
+
+
+def _trusts_a_lost_key(snapshot: Snapshot) -> Snapshot:
+    """`bak` trusts a key whose private half is on no node; `ops` lost its login on `dev`."""
+    reports = {n: r.model_dump(mode="json") for n, r in _reports(snapshot).items()}
+    reports["bak"]["authorized_keys"].append({"target_user": "ops", "key_id": "SHA256:lost"})
+    for account in reports["dev"]["local_accounts"]:
+        account["login_shell"] = account["user"] != "ops"
+    return _collected(snapshot, {n: AgentNodeReport.model_validate(r) for n, r in reports.items()})
+
+
+STANDS = {
+    "closed": lambda: _real("stand_closed"),
+    "open": lambda: _real("stand_after_web_core"),
+    "admin": lambda: _ssh_admin_on_bak(_real("stand_closed")),
+    "database": lambda: _database_listens_everywhere(_real("stand_before_web_core")),
+    "lost key": lambda: _trusts_a_lost_key(_real("stand_closed")),
+}
+
+
+@pytest.mark.parametrize("stand", sorted(STANDS))
+def test_every_verdict_equals_the_same_change_reported_by_the_agents(stand: str) -> None:
+    JOINED.clear()
+    before = STANDS[stand]()
+    assert _path_ids(_collected(before, _reports(before))) == _path_ids(before)
+    known = _path_ids(before)
+    result = foresee(inventory=INVENTORY, weights=WEIGHTS, snapshot=before)
+    items = {i.id: i for i in result.items}
+    wrong = []
+    for change in list_changes(INVENTORY, before):
+        real = [p for p in _paths(_made_for_real(before, change)) if p.id not in known]
+        item = items[change.id]
+        said = (item.verdict == "opens", item.new_paths_count, item.easiest_score)
+        seen = (bool(real), len(real), real[0].complexity_score if real else None)
+        if said != seen:
+            wrong.append((change.id, said, seen))
+    assert wrong == []
+
+
+def _ids(snapshot: Snapshot) -> set[str]:
+    return {c.id for c in list_changes(INVENTORY, snapshot)}
+
+
+def _with_account(snapshot: Snapshot, node: str, user: str, **attrs: Any) -> Snapshot:
+    facts = [
+        f.model_copy(update={"attributes": {**f.attributes, **attrs}})
+        if f.fact_type == FactType.LOCAL_ACCOUNT
+        and (f.node_id, f.attributes["user"]) == (node, user)
+        else f
+        for f in snapshot.facts
+    ]
+    return snapshot.model_copy(update={"facts": facts})
+
+
+def test_a_node_that_joins_the_user_network_brings_its_services() -> None:
+    before = _database_listens_everywhere(_real("stand_before_web_core"))
+    result = foresee(inventory=INVENTORY, weights=WEIGHTS, snapshot=before)
+    verdicts = {i.id: i.verdict for i in result.items}
+    assert verdicts["join_network.db.user"] == "opens"
+
+
+def test_a_key_trusted_in_advance_can_still_be_brought(closed: Snapshot) -> None:
+    before = _trusts_a_lost_key(closed)
+    assert f"copy_key.ws.{_digest('SHA256:lost')}" in _ids(before)
+    result = foresee(inventory=INVENTORY, weights=WEIGHTS, snapshot=before)
+    opening = {i.id for i in result.items if i.verdict == "opens"}
+    assert f"copy_key.ws.{_digest('SHA256:lost')}" in opening
+
+
+def test_a_new_service_is_in_the_list(closed: Snapshot) -> None:
+    result = foresee(inventory=INVENTORY, weights=WEIGHTS, snapshot=closed)
+    verdicts = {i.id: i.verdict for i in result.items}
+    assert verdicts["vulnerable_service.bak.new"] == "opens"
+    assert "vulnerable_service.ws.new" not in verdicts
+
+
+def test_a_closed_account_is_not_offered_and_a_new_one_with_its_password_is(
+    closed: Snapshot,
+) -> None:
+    assert "grant_key.bak.ws.ops" in _ids(closed)
+    assert "same_password.dev.bak" not in _ids(closed) | {
+        i.replace("bak.dev", "dev.bak") for i in _ids(closed)
+    }
+    locked = _with_account(closed, "bak", "ops", login_shell=False, pwd_login="locked")
+    assert "grant_key.bak.ws.ops" not in _ids(locked)
+    assert "same_password.bak.dev" in _ids(locked)
+
+
+def test_saved_access_to_one_service_does_not_hide_the_other(closed: Snapshot) -> None:
+    ids = _ids(closed)
+    assert "save_access.app.db.5432" not in ids  # already there
+    assert "save_access.app.db.22" in ids
+
+
+def test_nothing_is_invented_about_a_silent_node(closed: Snapshot) -> None:
+    partial = closed.model_copy(
+        update={
+            "completeness": SnapshotCompleteness.INCOMPLETE,
+            "facts": [
+                f for f in closed.facts if f.node_id != "bak" or f.source == FactSource.MANUAL
+            ],
+        }
+    )
+    assert not {i for i in _ids(partial) if i.startswith("open_ssh.bak")}
+    result = foresee(inventory=INVENTORY, weights=WEIGHTS, snapshot=partial)
+    assert "safe" not in {i.verdict for i in result.items}
