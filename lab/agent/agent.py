@@ -52,7 +52,10 @@ DEFAULT_AUTHORIZED_KEYS_FILES: tuple[str, ...] = (
 
 PROBE_TIMEOUT_SEC = 0.7
 MAX_PROBE_TARGETS = 64
-MAX_KEY_FILES_PER_ACCOUNT = 64
+MAX_KEY_FILES_PER_ACCOUNT = 256
+MAX_KEY_DIR_DEPTH = 4
+MAX_KEY_DIR_ENTRIES = 2048
+MAX_KEY_FILE_BYTES = 64 * 1024
 MIN_REPORT_GAP_SEC = 1.0
 WATCH_TICK_SEC = 1.0
 RETRY_AFTER_FAILURE_SEC = 3.0
@@ -92,13 +95,24 @@ FORBIDDEN_SECRET_PATTERNS: tuple[str, ...] = (
     "BEGIN RSA PRIVATE KEY",
     "BEGIN PRIVATE KEY",
     "BEGIN EC PRIVATE KEY",
+    "BEGIN ENCRYPTED PRIVATE KEY",
+    "$1$",
+    "$5$",
     "$6$",
     "$y$",
+    "$2a$",
     "$2b$",
+    "$2y$",
 )
 
 PROC_NAMES_RE = re.compile(r'\("([^"]+)",pid=')
-PRIVATE_KEY_HEADER_RE = re.compile(rb"^-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+# `openssl ecparam -genkey` writes a block with curve parameters before the key itself.
+PRIVATE_KEY_HEADER_RE = re.compile(
+    rb"^-----BEGIN (?:(?:[A-Z0-9]+ )*PRIVATE KEY|EC PARAMETERS)-----"
+)
+ENCRYPTED_PEM_RE = re.compile(
+    rb"^-----BEGIN (?:ENCRYPTED PRIVATE KEY-----|[A-Z0-9 ]+-----\r?\nProc-Type: 4,ENCRYPTED)"
+)
 KEYGEN_LINE_RE = re.compile(r"^\d+ (SHA256:[A-Za-z0-9+/]{43}) (.*) \([^()]+\)$")
 SSHD_TITLE_RE = re.compile(r"^sshd: \S*sshd(.*?) \[listener\]")
 MATCH_LINE_RE = re.compile(r"^\s*Match\s", re.IGNORECASE)
@@ -125,16 +139,21 @@ def _log_once(topic: str, message: str) -> None:
             logger.info(message)
 
 
-def _run(argv: list[str], timeout_sec: float = 5.0) -> str | None:
-    """Run a local read-only command without a shell; return stdout or None on failure."""
+def _run(argv: list[str], timeout_sec: float = 5.0, pass_fds: Sequence[int] = ()) -> str | None:
+    """Run a local read-only command without a shell; return stdout or None on failure.
+
+    The output may hold broken UTF-8: the kernel cuts process names in the middle of a letter.
+    """
     try:
         proc = subprocess.run(
             argv,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_sec,
             check=False,
             stdin=subprocess.DEVNULL,
+            pass_fds=tuple(pass_fds),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -849,29 +868,57 @@ def _split_csv_unquoted(text: str) -> list[str]:
     return items
 
 
+def _option_values(options_str: str, name: str) -> list[str]:
+    """Values of a repeated `name="value"` option without the quotes."""
+    values: list[str] = []
+    for opt in _split_csv_unquoted(options_str):
+        if opt.lower().startswith(f"{name}="):
+            raw = opt[len(name) + 1 :].strip()
+            values.append(raw[1:-1] if len(raw) >= 2 and raw[0] == raw[-1] == '"' else raw)
+    return values
+
+
 def _extract_from_restrictions(options_str: str) -> list[str]:
     """Extract `from=...` patterns; order and `!` negations are kept for OpenSSH semantics."""
-    restrictions: list[str] = []
-    for opt in _split_csv_unquoted(options_str):
-        if opt.lower().startswith("from="):
-            raw_val = opt[5:].strip()
-            if len(raw_val) >= 2 and raw_val[0] == '"' and raw_val[-1] == '"':
-                raw_val = raw_val[1:-1]
-            for pattern in raw_val.split(","):
-                cleaned = pattern.strip()
-                if cleaned:
-                    restrictions.append(cleaned)
-    return restrictions
+    return [
+        pattern.strip()
+        for value in _option_values(options_str, "from")
+        for pattern in value.split(",")
+        if pattern.strip()
+    ]
 
 
-def _is_certificate_authority(line: str) -> bool:
-    """`cert-authority` lines trust a CA, not the listed key itself."""
+def _key_line_options(line: str) -> str:
+    """Options written before the key type in an authorized_keys line."""
     options: list[str] = []
     for token in _tokenize_authorized_key_line(line.strip()):
         if _is_ssh_key_type(token):
             break
         options.append(token)
-    return any(opt.lower() == "cert-authority" for opt in _split_csv_unquoted(" ".join(options)))
+    return " ".join(options)
+
+
+def _is_certificate_authority(line: str) -> bool:
+    """`cert-authority` lines trust a CA, not the listed key itself."""
+    options = _split_csv_unquoted(_key_line_options(line))
+    return any(opt.lower() == "cert-authority" for opt in options)
+
+
+def _is_expired(line: str, now: float) -> bool:
+    """True when `expiry-time` has passed; an unreadable date keeps the key in the report."""
+    for value in _option_values(_key_line_options(line), "expiry-time"):
+        digits = re.fullmatch(r"([0-9]{8}|[0-9]{12}|[0-9]{14})(Z|UTC)?", value.upper())
+        if digits is None:
+            continue
+        layout = "%Y%m%d%H%M%S"[: {8: 6, 12: 10, 14: 12}[len(digits[1])]]
+        try:
+            moment = datetime.strptime(digits[1], layout)
+            # Without `Z` sshd reads the date in the time zone of the node.
+            if (moment.replace(tzinfo=UTC) if digits[2] else moment).timestamp() < now:
+                return True
+        except (ValueError, OverflowError, OSError):
+            continue
+    return False
 
 
 def _compute_pubkey_sha256(key_b64: str) -> str | None:
@@ -897,10 +944,6 @@ def _parse_pubkey_line(line: str) -> tuple[str, str | None, list[str]] | None:
     if not stripped or stripped.startswith("#"):
         return None
 
-    for marker in FORBIDDEN_SECRET_PATTERNS:
-        if marker in stripped:
-            return None
-
     tokens = _tokenize_authorized_key_line(stripped)
     keytype_idx: int | None = None
     for idx, tok in enumerate(tokens):
@@ -912,7 +955,9 @@ def _parse_pubkey_line(line: str) -> tuple[str, str | None, list[str]] | None:
         return None
 
     options_str = " ".join(tokens[:keytype_idx])
-    from_restrictions = _extract_from_restrictions(options_str) if options_str else []
+    from_restrictions = [
+        _sanitize_text(pattern, 256) or "" for pattern in _extract_from_restrictions(options_str)
+    ]
     key_b64 = tokens[keytype_idx + 1]
     key_id = _compute_pubkey_sha256(key_b64)
     if key_id is None:
@@ -939,11 +984,18 @@ def authorized_keys_paths(account: LocalAccount, patterns: Sequence[str]) -> lis
 
 
 def collect_authorized_keys(
-    accounts: Sequence[LocalAccount], key_patterns: dict[str, list[str]]
+    accounts: Sequence[LocalAccount],
+    key_patterns: dict[str, list[str]],
+    refused_users: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
-    """Collect trusted public keys of every login account."""
+    """Collect public keys that open a login account; a repeated line is one entry."""
     entries: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    refused = set(refused_users)
+    now = time.time()
     for account in accounts:
+        if account.user in refused:
+            continue
         patterns = key_patterns.get(account.user) or list(DEFAULT_AUTHORIZED_KEYS_FILES)
         for raw_path in authorized_keys_paths(account, patterns):
             path = Path(raw_path)
@@ -955,9 +1007,13 @@ def collect_authorized_keys(
                 continue
             for line in content.splitlines():
                 parsed = _parse_pubkey_line(line)
-                if parsed is None or _is_certificate_authority(line):
+                if parsed is None or _is_certificate_authority(line) or _is_expired(line, now):
                     continue
                 key_id, comment, from_restrictions = parsed
+                signature = (account.user, key_id, tuple(from_restrictions), raw_path)
+                if signature in seen:
+                    continue
+                seen.add(signature)
                 entries.append(
                     {
                         "target_user": account.user,
@@ -971,44 +1027,29 @@ def collect_authorized_keys(
     return entries
 
 
-def _collect_lab_labels(lab_keys_dir: Path) -> list[dict[str, Any]]:
-    """Read node key labels from `*.pub` files placed by the lab itself."""
-    identities: list[dict[str, Any]] = []
-    if not lab_keys_dir.is_dir():
-        return identities
-
+def _lab_label_ids(lab_keys_dir: Path) -> set[str]:
+    """Fingerprints of keys the lab issued to this node; a label alone is not possession."""
+    found: set[str] = set()
     for pub_path in sorted(lab_keys_dir.glob("*.pub")):
-        try:
-            if not pub_path.is_file():
-                continue
-            content = pub_path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
+        found |= {key_id for key_id, _ in _read_public_file(pub_path)}
+    return found
 
-        stem = pub_path.stem.lower()
-        for line in content.splitlines():
-            parsed = _parse_pubkey_line(line)
-            if parsed is None:
-                continue
-            key_id, comment, _ = parsed
-            user = "ops"
-            if (
-                stem == "root"
-                or stem.endswith("-root")
-                or stem.endswith("_root")
-                or (comment and comment.lower().startswith(("root@", "root-")))
-            ):
-                user = "root"
-            identities.append(
-                {
-                    "user": user,
-                    "key_id": key_id[:128],
-                    "key_comment": comment,
-                    "requires_admin": False,
-                    "origin": "lab_label",
-                }
-            )
-    return identities
+
+def _read_public_file(path: Path) -> list[tuple[str, str | None]]:
+    """Return (fingerprint, comment) of every public key in a `.pub` file."""
+    try:
+        if not path.is_file():
+            return []
+        content = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    parsed = [_parse_pubkey_line(line) for line in content.splitlines()]
+    return [(item[0], item[1]) for item in parsed if item is not None]
+
+
+def _shown(path: Path) -> str:
+    """File name safe for the log: names on disk may hold broken UTF-8."""
+    return str(path).encode("utf-8", errors="replace").decode("utf-8")
 
 
 def _is_private_key_file(path: Path) -> bool:
@@ -1022,48 +1063,134 @@ def _is_private_key_file(path: Path) -> bool:
         return False
 
 
+def _public_half_of_copy(path: Path) -> tuple[str, str | None] | None:
+    """(fingerprint, comment) that ssh-keygen finds in the key file alone.
+
+    ssh-keygen prefers a neighbouring `.pub`, which may belong to another key, and refuses a
+    file with loose permissions. The kernel copies the file to an anonymous memory file, where
+    neither matters; the body does not pass through this process and never reaches the disk.
+    """
+    source = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        size = os.fstat(source).st_size
+        if not 0 < size <= MAX_KEY_FILE_BYTES:
+            return None
+        copy = os.memfd_create("public-half")
+        try:
+            os.fchmod(copy, 0o600)
+            done = 0
+            while done < size and (sent := os.sendfile(copy, source, done, size - done)):
+                done += sent
+            name = f"/proc/self/fd/{copy}"
+            stdout = _run(
+                ["ssh-keygen", "-l", "-E", "sha256", "-f", name], timeout_sec=3, pass_fds=(copy,)
+            )
+            match = KEYGEN_LINE_RE.match(stdout.splitlines()[0].strip()) if stdout else None
+            if match is not None:
+                comment = match.group(2).strip()
+                known = comment != "no comment" and not comment.startswith(name)
+                return match.group(1), comment if known else None
+            # Some PEM files are readable only this way; `-y` prints the public key.
+            stdout = _run(
+                ["ssh-keygen", "-y", "-P", "", "-f", name], timeout_sec=3, pass_fds=(copy,)
+            )
+            parsed = _parse_pubkey_line(stdout) if stdout else None
+            return None if parsed is None else (parsed[0], parsed[1])
+        finally:
+            os.close(copy)
+    finally:
+        os.close(source)
+
+
 def _public_half(path: Path) -> tuple[str, str | None] | None:
     """Return (fingerprint, comment) of a key pair without touching the private body.
 
-    `ssh-keygen -l` prints the public fingerprint only. Encrypted PEM files hide the public
-    half, then the neighbouring `.pub` of the same pair is used.
+    Only an encrypted PEM file hides its public half. Then the neighbouring `.pub` is the only
+    source, and the log says that the answer rests on it.
     """
-    stdout = _run(["ssh-keygen", "-l", "-E", "sha256", "-f", str(path)], timeout_sec=3)
-    match = KEYGEN_LINE_RE.match(stdout.splitlines()[0].strip()) if stdout else None
-    if match is not None:
-        comment = match.group(2).strip()
-        if comment == "no comment":
-            comment = ""
-        return match.group(1), _sanitize_text(comment, 128) or None
     try:
-        content = Path(f"{path}.pub").read_text(encoding="utf-8", errors="ignore")
+        own = _public_half_of_copy(path)
+        with path.open("rb", buffering=0) as fh:
+            encrypted = ENCRYPTED_PEM_RE.match(fh.readline(80) + fh.readline(80)) is not None
     except OSError:
         return None
-    for line in content.splitlines():
-        parsed = _parse_pubkey_line(line)
-        if parsed is not None:
-            return parsed[0], parsed[1]
+    neighbours = _read_public_file(Path(f"{path}.pub"))
+    if own is not None:
+        key_id = own[0]
+        comment = own[1] or next((c for k, c in neighbours if k == key_id), None)
+        if any(k != key_id for k, _ in neighbours):
+            _log_once(f"pub:{path}", f"{_shown(path)}.pub belongs to another key and is ignored")
+        return key_id, _sanitize_text(comment, 128)
+    if encrypted and neighbours:
+        _log_once(
+            f"pub:{path}",
+            f"Key file {_shown(path)} is encrypted, its fingerprint is taken from the .pub file",
+        )
+        return neighbours[0]
     return None
+
+
+def _ssh_dir_tree(account: LocalAccount) -> tuple[list[Path], list[Path]]:
+    """List (directories, files) of ~/.ssh with its subdirectories, within limits.
+
+    Linked directories are not entered. A linked file counts only while it stays in the home.
+    """
+    root = Path(account.home) / ".ssh"
+    borders = {os.path.realpath(account.home), os.path.realpath(root)}
+    dirs: list[Path] = []
+    files: list[Path] = []
+    pending = [(root, 1)]
+    seen = 0
+    while pending:
+        directory, depth = pending.pop(0)
+        try:
+            entries = sorted(os.scandir(directory), key=lambda e: e.name)
+        except OSError:
+            continue
+        dirs.append(directory)
+        for entry in entries:
+            seen += 1
+            if seen > MAX_KEY_DIR_ENTRIES:
+                _log_once(f"tree:{root}", f"Too many files in {_shown(root)}, the rest is skipped")
+                return dirs, files
+            path = Path(entry.path)
+            if entry.is_dir(follow_symlinks=False):
+                if depth < MAX_KEY_DIR_DEPTH:
+                    pending.append((path, depth + 1))
+                else:
+                    _log_once(f"tree:{path}", f"Directory {_shown(path)} is too deep, skipped")
+            elif entry.is_symlink():
+                target = os.path.realpath(path)
+                if any(os.path.commonpath((border, target)) == border for border in borders):
+                    files.append(path)
+                else:
+                    _log_once(
+                        f"tree:{path}",
+                        f"Link {_shown(path)} leaves the home, not searched for keys",
+                    )
+            else:
+                files.append(path)
+    return dirs, files
 
 
 def _collect_ssh_dir_keys(account: LocalAccount) -> list[dict[str, Any]]:
     """Report key pairs lying in the account's ~/.ssh (a lone `.pub` is not possession)."""
     ssh_dir = Path(account.home) / ".ssh"
-    try:
-        names = sorted(os.listdir(ssh_dir))
-    except OSError:
-        return []
     admin_only = account.uid == 0 or ssh_dir.is_relative_to("/root")
     identities: list[dict[str, Any]] = []
-    for name in names:
-        path = ssh_dir / name
+    checked = 0
+    for path in _ssh_dir_tree(account)[1]:
         if not _is_private_key_file(path):
             continue
-        if len(identities) >= MAX_KEY_FILES_PER_ACCOUNT:
+        checked += 1
+        if checked > MAX_KEY_FILES_PER_ACCOUNT:
+            _log_once(f"many:{ssh_dir}", f"Too many keys in {_shown(ssh_dir)}, the rest is skipped")
             break
         public = _public_half(path)
         if public is None:
-            _log_once(f"key:{path}", f"Key file {path} found, but its fingerprint is unavailable")
+            _log_once(
+                f"key:{path}", f"Key file {_shown(path)} found, but its fingerprint is unavailable"
+            )
             continue
         identities.append(
             {
@@ -1080,18 +1207,20 @@ def _collect_ssh_dir_keys(account: LocalAccount) -> list[dict[str, Any]]:
 def collect_public_key_identities(
     lab_keys_dir: Path, accounts: Sequence[LocalAccount]
 ) -> list[dict[str, Any]]:
-    """Collect keys available on the node, one entry per fingerprint.
+    """Collect keys whose private file lies on the node, one entry per fingerprint.
 
+    `lab_label` marks the key issued to the node itself, `ssh_dir` a key brought from elsewhere.
     The same key readable by an ordinary user makes the admin-only copy irrelevant.
     """
-    found = _collect_lab_labels(lab_keys_dir)
-    for account in accounts:
-        found += _collect_ssh_dir_keys(account)
+    issued = _lab_label_ids(lab_keys_dir)
     best: dict[str, dict[str, Any]] = {}
-    for item in found:
-        known = best.get(item["key_id"])
-        if known is None or (known["requires_admin"] and not item["requires_admin"]):
-            best[item["key_id"]] = item
+    for account in accounts:
+        for item in _collect_ssh_dir_keys(account):
+            if item["key_id"] in issued:
+                item["origin"] = "lab_label"
+            known = best.get(item["key_id"])
+            if known is None or (known["requires_admin"] and not item["requires_admin"]):
+                best[item["key_id"]] = item
     return list(best.values())
 
 
@@ -1353,7 +1482,9 @@ class NodeCollector:
         for account in read_local_accounts():
             patterns = self.sshd.key_patterns.get(account.user) or DEFAULT_AUTHORIZED_KEYS_FILES
             files += authorized_keys_paths(account, patterns)
-            dirs.append(f"{account.home.rstrip('/')}/.ssh")
+            dirs += [str(path) for path in _ssh_dir_tree(account)[0]] or [
+                f"{account.home.rstrip('/')}/.ssh"
+            ]
         return state_signature(WatchSet(tuple(files), tuple(dirs)))
 
     def collect(self, targets: Sequence[ProbeKey] = ()) -> tuple[dict[str, Any], set[ProbeKey]]:
