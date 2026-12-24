@@ -1,4 +1,6 @@
 import {
+  ActionCreateRequest,
+  ActionsResponse,
   API_PREFIX,
   ApiErrorDetail,
   ApiErrorResponse,
@@ -8,6 +10,7 @@ import {
   Fact,
   FactsListResponse,
   JuryRound,
+  LabAction,
   LabSummaryResponse,
   ManualFactCreateRequest,
   ManualFactRevokeRequest,
@@ -179,6 +182,14 @@ export class ApiClient {
 
   revokeFact(factId: string, body: ManualFactRevokeRequest): Promise<Fact> {
     return this.post(`/facts/${encodeURIComponent(factId)}/revoke`, body);
+  }
+
+  listActions(): Promise<ActionsResponse> {
+    return this.request("/actions");
+  }
+
+  startAction(body: ActionCreateRequest): Promise<LabAction> {
+    return this.post("/actions", body);
   }
 
   startRound(body: RoundStartRequest): Promise<JuryRound> {

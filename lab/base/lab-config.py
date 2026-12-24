@@ -279,7 +279,8 @@ def restore_key(user: str, fingerprint: str) -> str:
     if not backup.is_file():
         if any(line_matches(ln, fingerprint) for p in key_files(user) for ln in read_lines(p)):
             return f"Ключ {fingerprint} уже действует у {user}"
-        raise LabError(f"нет резервной копии ключа {fingerprint} пользователя {user}")
+        # The key itself is gone, for example a jury weakness was removed after the measure.
+        return f"Ключа {fingerprint} у {user} больше нет, возвращать нечего"
     known_paths = {str(p) for p in key_files(user)}
     restored = 0
     for item in json.loads(backup.read_text(encoding="utf-8")):

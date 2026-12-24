@@ -1,12 +1,15 @@
-import { Ban, Undo2 } from "lucide-react";
+import { Ban, Play, RefreshCw, Undo2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api, ApiError, describeError } from "../api/client";
 import type { AttackPath, Fact, RemediationMeasureSpec, RemediationPlan, Report } from "../api/types";
+import { ActionJournal, RunMeasuresDialog } from "../components/Actions";
 import { PathSteps } from "../components/PathSteps";
 import { StandDiagram } from "../components/StandDiagram";
 import { Command, Empty, Notice, Tag, ToneIcon } from "../components/ui";
+import type { ActionsStore } from "../hooks/useActions";
 import type { LabStore } from "../hooks/useLab";
 import { usePreview, useSoloEffects } from "../hooks/usePreview";
+import { runnableMeasures } from "../lib/actions";
 import { savedAuthor } from "../lib/author";
 import { countOf, joinNumbers, plural } from "../lib/format";
 import { factsToRevoke } from "../lib/planFacts";
@@ -22,14 +25,16 @@ import {
 
 interface PlanViewProps {
   store: LabStore;
+  actions: ActionsStore;
   canOperate: boolean;
   onRefused: (message: string) => void;
 }
 
-export function PlanView({ store, canOperate, onRefused }: PlanViewProps) {
+export function PlanView({ store, actions, canOperate, onRefused }: PlanViewProps) {
   const { lab, report } = store;
   const recommended = report?.recommended_plan?.selected_measure_ids ?? [];
   const recommendedKey = recommended.join("|");
+  const [toRun, setToRun] = useState<RemediationMeasureSpec[] | null>(null);
   const [chosen, setChosen] = useState<string[] | null>(null);
   useEffect(() => setChosen(null), [report?.snapshot_id, recommendedKey]);
 
@@ -45,6 +50,9 @@ export function PlanView({ store, canOperate, onRefused }: PlanViewProps) {
   const rejectedIds = new Set(rejected.map((r) => r.measure.id));
   const options = [...measuresById(report).values()].filter((m) => !rejectedIds.has(m.id));
   const current = chosen ?? recommended;
+  const runnable = runnableMeasures(plan?.measures ?? []);
+  const manualCount = (plan?.measures.length ?? 0) - runnable.length;
+  const canRun = actions.enabled && canOperate && !plan?.stale;
   const toggle = (id: string) =>
     setChosen(current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
 
@@ -53,10 +61,44 @@ export function PlanView({ store, canOperate, onRefused }: PlanViewProps) {
       <header className="screen-head">
         <h1>План исправлений</h1>
         <p>
-          Команды выполняет человек. После них стенд проверится заново, и станет видно, что получилось
-          на самом деле.
+          Без вашего решения ничего не выполняется. После команд стенд проверится заново, и станет
+          видно, что получилось на самом деле.
         </p>
       </header>
+
+      {actions.running && (
+        <Notice tone="accent" title={`Выполняется: ${actions.running.title}`} live="status">
+          Узлы: {actions.running.node_ids.join(", ")}.
+        </Notice>
+      )}
+      {actions.enabled && runnable.length > 0 && (
+        <div className="run-bar">
+          {canOperate ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-big"
+              disabled={!canRun || actions.busy}
+              onClick={() => setToRun(runnable)}
+            >
+              {actions.busy ? (
+                <RefreshCw size={20} className="spin" aria-hidden="true" />
+              ) : (
+                <Play size={20} aria-hidden="true" />
+              )}
+              Выполнить план на стенде
+            </button>
+          ) : (
+            <p className="muted">Выполнить план кнопкой может оператор: роль меняется справа вверху.</p>
+          )}
+          {canOperate && (
+            <p className="muted">
+              {manualCount > 0
+                ? `Кнопка выполнит ${countOf(runnable.length, "правку", "правки", "правок")}, остальное делается вручную.`
+                : "Перед запуском покажем точные команды. Их же можно выполнить в терминале."}
+            </p>
+          )}
+        </div>
+      )}
 
       {plan?.stale && (
         <Notice tone="warn" title="План устарел">
@@ -80,6 +122,12 @@ export function PlanView({ store, canOperate, onRefused }: PlanViewProps) {
                   store={store}
                   canOperate={canOperate}
                   onRefused={onRefused}
+                  onRun={
+                    canRun && plan.measures.length > 1 && runnable.includes(measure)
+                      ? () => setToRun([measure])
+                      : null
+                  }
+                  busy={actions.busy}
                 />
               ))}
             </ol>
@@ -119,6 +167,16 @@ export function PlanView({ store, canOperate, onRefused }: PlanViewProps) {
           )}
         </div>
       </div>
+
+      <ActionJournal actions={actions} canOperate={canOperate} />
+      {toRun && (
+        <RunMeasuresDialog
+          measures={toRun}
+          snapshotId={report.snapshot_id}
+          actions={actions}
+          onClose={() => setToRun(null)}
+        />
+      )}
 
       {report.confirmed_paths.length > 0 && (
         <section id="whatif" className="panel" aria-label="Свой набор правок">
@@ -447,6 +505,8 @@ function MeasureCard({
   store,
   canOperate,
   onRefused,
+  onRun,
+  busy,
 }: {
   measure: RemediationMeasureSpec;
   order: number;
@@ -454,6 +514,9 @@ function MeasureCard({
   store: LabStore;
   canOperate: boolean;
   onRefused: (message: string) => void;
+  /** null — отдельно эту правку с экрана не запустить. */
+  onRun: (() => void) | null;
+  busy: boolean;
 }) {
   const breaks = measure.breaks_operations.map((id) => operationName(id, store.lab));
   return (
@@ -480,6 +543,14 @@ function MeasureCard({
         </Notice>
       )}
       <Instruction label={measureTitle(measure)} text={measure.command_template} />
+      {onRun && (
+        <div>
+          <button type="button" className="btn" disabled={busy} onClick={onRun}>
+            <Play size={17} aria-hidden="true" />
+            Выполнить только эту правку
+          </button>
+        </div>
+      )}
       {factsToRevoke(measure, store.report?.snapshot.facts ?? []).map((fact) => (
         <RevokeStep
           key={fact.id}

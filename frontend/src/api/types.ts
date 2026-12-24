@@ -652,3 +652,43 @@ export interface SnapshotListItem {
 export interface SnapshotListResponse {
   items: SnapshotListItem[];
 }
+
+export type ActionKind = "measure" | "weakness" | "undo" | "restore";
+export type ActionStatus = "running" | "done" | "failed";
+
+/** Экран называет, что сделать. Саму команду он не передаёт: её берёт сервер. */
+export interface ActionCreateRequest {
+  kind: ActionKind;
+  target_ids?: string[];
+  snapshot_id?: string | null;
+  owner_approved?: boolean;
+}
+
+export interface LabAction {
+  id: string;
+  kind: ActionKind;
+  title: string;
+  target_ids: string[];
+  node_ids: string[];
+  status: ActionStatus;
+  message: string | null;
+  created_at: string;
+  finished_at: string | null;
+  can_undo: boolean;
+  undone: boolean;
+  undoes_id: string | null;
+}
+
+export interface WeaknessInfo {
+  id: string;
+  title: string;
+  expected: string;
+  /** Заполнено, пока слабость внесена: этим действием её и убирают. */
+  action_id: string | null;
+}
+
+export interface ActionsResponse {
+  enabled: boolean;
+  items: LabAction[];
+  weaknesses: WeaknessInfo[];
+}

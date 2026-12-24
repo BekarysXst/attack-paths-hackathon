@@ -268,6 +268,10 @@ cmd_lock_account() {
 
 cmd_unlock_account() {
   local user="$1" state="$STATE_DIR/locked-$1"
+  if [[ "$user" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && ! getent passwd "$user" >/dev/null; then
+    say "Учётной записи $user больше нет, возвращать нечего"
+    return 0
+  fi
   require_user "$user"
   if [[ ! -f "$state" ]]; then
     say "Учётная запись $user не блокировалась этой командой"

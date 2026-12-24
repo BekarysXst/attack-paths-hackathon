@@ -1,11 +1,13 @@
 import { Flag, Play, RefreshCw, Square } from "lucide-react";
 import { useState } from "react";
 import type { AttackPath, JuryRound, Report } from "../api/types";
+import { WeaknessPanel } from "../components/Actions";
 import { AttentionList } from "../components/AttentionList";
 import { PathSteps } from "../components/PathSteps";
 import { RoundClock } from "../components/RoundTimer";
 import { StandDiagram } from "../components/StandDiagram";
 import { Dialog, Empty, Notice, SourceTag, Tone, ToneIcon } from "../components/ui";
+import type { ActionsStore } from "../hooks/useActions";
 import type { LabStore } from "../hooks/useLab";
 import type { RoundController } from "../hooks/useRoundController";
 import { formatRoundDuration } from "../lib/duration";
@@ -15,12 +17,13 @@ import { describeChanges, humanize, pathTitle, stepsCount } from "../lib/words";
 
 interface RoundViewProps {
   store: LabStore;
+  actions: ActionsStore;
   controller: RoundController;
   canOperate: boolean;
   onRefused: (message: string) => void;
 }
 
-export function RoundView({ store, controller, canOperate, onRefused }: RoundViewProps) {
+export function RoundView({ store, actions, controller, canOperate, onRefused }: RoundViewProps) {
   const { lab, roundReading } = store;
   const [stopping, setStopping] = useState(false);
   if (!lab) {
@@ -43,34 +46,37 @@ export function RoundView({ store, controller, canOperate, onRefused }: RoundVie
           silent={store.freshness.kind === "nodes_silent" ? store.freshness.detail : null}
         />
       ) : (
-        <div className="round-grid">
-          <section className="panel round-side" aria-label="Время и изменения">
-            <RoundState round={round} />
-            <RoundClock reading={roundReading} store={store} />
-            {!active && <RoundResult round={round} />}
-            <Changes round={round} store={store} />
-            {active && canOperate && (
-              <button type="button" className="btn" onClick={() => setStopping(true)}>
-                <Square size={16} aria-hidden="true" />
-                Остановить раунд
-              </button>
-            )}
-            {!active && canOperate && (
-              <StartButton controller={controller} label="Начать новый раунд" />
-            )}
-          </section>
-          <section className="panel round-main" aria-label="Результат раунда">
-            {active && round.status === "running" && (
-              <AttentionList
-                items={store.report?.attention_items ?? []}
-                canOperate={canOperate}
-                onConfirmed={() => void store.refresh()}
-                onRefused={onRefused}
-              />
-            )}
-            <RoundPath round={round} report={controller.report} store={store} />
-          </section>
-        </div>
+        <>
+          <div className="round-grid">
+            <section className="panel round-side" aria-label="Время и изменения">
+              <RoundState round={round} />
+              <RoundClock reading={roundReading} store={store} />
+              {!active && <RoundResult round={round} />}
+              <Changes round={round} store={store} />
+              {active && canOperate && (
+                <button type="button" className="btn" onClick={() => setStopping(true)}>
+                  <Square size={16} aria-hidden="true" />
+                  Остановить раунд
+                </button>
+              )}
+              {!active && canOperate && (
+                <StartButton controller={controller} label="Начать новый раунд" />
+              )}
+            </section>
+            <section className="panel round-main" aria-label="Результат раунда">
+              {active && round.status === "running" && (
+                <AttentionList
+                  items={store.report?.attention_items ?? []}
+                  canOperate={canOperate}
+                  onConfirmed={() => void store.refresh()}
+                  onRefused={onRefused}
+                />
+              )}
+              <RoundPath round={round} report={controller.report} store={store} />
+            </section>
+          </div>
+          {canOperate && <WeaknessPanel actions={actions} />}
+        </>
       )}
       {stopping && round && (
         <StopDialog
@@ -130,7 +136,8 @@ function Intro({
         </li>
         <li>
           <span className="step-mark step-mark-plan">2</span>
-          Жюри меняет стенд: кладёт ключ, открывает порт, заводит учётную запись.
+          Жюри меняет стенд: кладёт ключ, открывает порт, заводит учётную запись. Готовые
+          изменения можно внести кнопкой.
         </li>
         <li>
           <span className="step-mark step-mark-plan">3</span>

@@ -280,14 +280,13 @@ def test_harmful_unknown_and_outdated_measures_are_refused(
 
 
 def test_a_measure_without_approval_needs_an_explicit_yes(
-    lab: tuple[TestClient, AppState],
+    lab: tuple[TestClient, AppState], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, state = lab
     snapshot_id = _snapshot(client, state)
-    snapshot = state.db.get_snapshot(snapshot_id)
-    assert snapshot is not None
-    derived = derive_measures(state.inventory, state.catalog, snapshot.facts)
-    measure = next(m for m in derived if m.needs_owner_approval)
+    approved = next(m for m in state.catalog.measures if m.id == "M-03")
+    measure = approved.model_copy(update={"id": "N-PWD-BAK-0001", "needs_owner_approval": True})
+    monkeypatch.setattr("backend.api.routes.derive_measures", lambda *_args: [measure])
     refused = _start(client, "measure", measure.id, snapshot_id=snapshot_id)
     assert refused.status_code == 409
     allowed = _start(client, "measure", measure.id, snapshot_id=snapshot_id, owner_approved=True)

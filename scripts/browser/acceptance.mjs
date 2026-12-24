@@ -1,4 +1,5 @@
-// Живая приёмка: настоящий Chrome нажимает кнопки, человек-исполнитель заменён командами на стенде.
+// Живая приёмка: настоящий Chrome нажимает кнопки. Часть изменений вносится командами в терминале,
+// часть кнопками на экране: система должна находить и те, и другие.
 // Запуск на чистом стенде: ./scripts/reset_lab.sh && node scripts/browser/acceptance.mjs [папка для снимков]
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -34,15 +35,11 @@ const step = async (name, run) => {
 const tab = (name) => page.click(name, 'nav button, nav a, [role=tab]');
 const headline = () => page.evaluate("document.querySelector('h1')?.innerText ?? ''");
 
-// Команды берутся из карточек плана на экране. Другие команды приёмка не выполняет.
+// Команды в карточках плана нужны и тем, кто выполняет их в терминале.
 const planCommands = () => page.evaluate(`[...document.querySelectorAll('.measures > li')].map((li) =>
   [...li.querySelectorAll('code')].map((c) => c.innerText.trim()).find((t) => t.startsWith('docker exec')))`);
 const SAFE = /^docker exec lab-[a-z]+ \/usr\/local\/bin\/lab-remediate\.sh [A-Za-z0-9:+/ _-]+$/;
-const execute = (command) => {
-  if (!SAFE.test(command)) throw new Error(`Команда не из каталога: ${command}`);
-  const [program, ...args] = command.split(' ');
-  execFileSync(program, args, { stdio: 'pipe' });
-};
+const weaknessButton = (name, label) => page.click(label, `[data-weakness="${name}"] button`);
 
 // Уборка между раундами: снять незакрытый раунд и ручной ответ о temp, дождаться новых отчётов узлов.
 const api = async (method, path, body) => {
@@ -65,13 +62,14 @@ async function cleanUp() {
   await sleep(2500);
 }
 
-async function juryRound(weakness, label, { confirm = null } = {}) {
-  await step(`Раунд «${weakness}» ${label}`, async () => {
+async function juryRound(weakness, label, { confirm = null, onScreen = false } = {}) {
+  await step(`Раунд «${weakness}» ${label}${onScreen ? ', кнопкой' : ''}`, async () => {
     await tab('Раунд жюри');
     await page.click('Начать', '.round-side button, .intro button');
     await seen('Ждём изменения на стенде', 40_000);
     try {
-      jury(weakness);
+      if (onScreen) await weaknessButton(weakness, 'Внести');
+      else jury(weakness);
       const changedAt = Date.now();
       if (confirm) await page.click(confirm, '.attention button');
       await seen('Новый путь показан вовремя', 60_000);
@@ -82,6 +80,10 @@ async function juryRound(weakness, label, { confirm = null } = {}) {
       await shot(`round-${label.replace(/\s+/g, '-')}-${weakness}`);
       rounds.push({ weakness, from: label, new_paths: count, after_change_ms: visibleMs, round_sec: server });
       return `новых путей ${count}, на экране через ${(visibleMs / 1000).toFixed(1)} с после изменения, раунд ${server} с`;
+      if (onScreen) {
+        await weaknessButton(weakness, 'Убрать');
+        await page.waitFor(`[...document.querySelectorAll('[data-weakness="${weakness}"] button')].some((b) => !b.disabled && b.innerText.includes('Внести'))`, { what: 'слабость убрана' });
+      }
     } finally {
       jury('undo', weakness);
       await cleanUp();
@@ -108,6 +110,8 @@ try {
     commands = await planCommands();
     await shot('02-plan');
     if (commands.length !== 2) throw new Error(`команд ${commands.length}`);
+    const odd = commands.find((command) => !SAFE.test(command));
+    if (odd) throw new Error(`Команда не из каталога: ${odd}`);
     return commands.map((c) => c.split(' ').slice(2).filter((w) => !w.startsWith('/')).join(' ')).join(' + ');
   });
   await step('Очевидный план оставляет скрытый обход', async () => {
@@ -137,10 +141,19 @@ try {
     }
   });
 
-  await step('Команды из плана закрывают базу, экран зеленеет сам', async () => {
+  await step('Кнопка «Выполнить план» закрывает базу, экран зеленеет сам', async () => {
     await tab('Пути');
     await seen('До базы ведут 3 пути', 40_000);
-    for (const command of commands) execute(command);
+    await tab('План');
+    await page.click('Выполнить план на стенде', '.run-bar button');
+    await seen('Выполнить на стенде?');
+    const listed = await page.evaluate("[...document.querySelectorAll('.run-list code')].map((c) => c.innerText.trim())");
+    if (listed.join() !== commands.join()) throw new Error('в подтверждении другие команды');
+    await shot('04-confirm');
+    await page.click('Выполнить', 'dialog button[type=submit]');
+    await seen('Выполнено на узлах app, bak', 30_000);
+    await shot('04-journal');
+    await tab('Пути');
     await seen('База закрыта в пределах проверенной модели', 60_000);
     await shot('04-closed');
     return (await headline()).trim();
@@ -150,7 +163,7 @@ try {
     await sleep(800);
     await shot('05-compare');
   });
-  await juryRound('copy-key', 'исправленный стенд');
+  await juryRound('copy-key', 'исправленный стенд', { onScreen: true });
   await juryRound('trust-key', 'исправленный стенд');
 
   await step('На новую слабость предложена одна правка, после неё база снова закрыта', async () => {
@@ -161,16 +174,32 @@ try {
       await tab('План');
       await seen('Почему хватит одной правки', 40_000);
       await seen('не согласована');
-      const [command, ...rest] = await planCommands();
-      if (rest.length) throw new Error(`правок ${rest.length + 1}`);
+      const measures = await planCommands();
+      if (measures.length !== 1) throw new Error(`правок ${measures.length}`);
       await shot('06-one-measure');
-      execute(command);
+      await page.click('Выполнить план на стенде', '.run-bar button');
+      await seen('Согласие получено');
+      if (!(await page.evaluate("document.querySelector('dialog button[type=submit]').disabled"))) {
+        throw new Error('без согласия владельца кнопка доступна');
+      }
+      await page.click('Согласие получено', 'dialog label');
+      await page.click('Выполнить', 'dialog button[type=submit]');
       await tab('Пути');
       await seen('База закрыта в пределах проверенной модели', 60_000);
     } finally {
       jury('undo', 'trust-key');
       await cleanUp();
     }
+  });
+
+  await step('Кнопка возвращает стенд в исходное состояние', async () => {
+    await tab('План');
+    await page.click('Вернуть стенд в исходное состояние', 'section button');
+    await page.click('Вернуть', 'dialog .btn-primary');
+    await tab('Пути');
+    await seen('До базы ведут 3 пути', 60_000);
+    const { items } = await api('GET', '/actions');
+    if (items[0].kind !== 'restore' || items[0].status !== 'done') throw new Error(items[0].message ?? items[0].status);
   });
 
   await step('Браузер не ходил наружу, ошибок в консоли нет', async () => {

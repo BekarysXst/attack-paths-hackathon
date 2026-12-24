@@ -3,6 +3,7 @@ import { OperatorCodeDialog } from "./components/OperatorCodeDialog";
 import { RoundStrip } from "./components/RoundTimer";
 import { TopBar } from "./components/TopBar";
 import { Notice } from "./components/ui";
+import { useActions } from "./hooks/useActions";
 import { useIdentity } from "./hooks/useIdentity";
 import { useLab } from "./hooks/useLab";
 import { useRoundController } from "./hooks/useRoundController";
@@ -52,6 +53,7 @@ export function App() {
   const store = useLab(onRefused);
   const identity = useIdentity(store.lab);
   refusedRef.current = identity.onRefused;
+  const actions = useActions(onRefused, () => void store.refresh());
 
   const openRound = useCallback(() => open("round"), [open]);
   const controller = useRoundController(
@@ -105,12 +107,18 @@ export function App() {
             <PathsView store={store} canOperate={identity.canOperate} onRefused={onRefused} open={open} />
           )}
           {view === "plan" && (
-            <PlanView store={store} canOperate={identity.canOperate} onRefused={onRefused} />
+            <PlanView
+              store={store}
+              actions={actions}
+              canOperate={identity.canOperate}
+              onRefused={onRefused}
+            />
           )}
           {view === "compare" && <CompareView store={store} canOperate={identity.canOperate} />}
           {view === "round" && (
             <RoundView
               store={store}
+              actions={actions}
               controller={controller}
               canOperate={identity.canOperate}
               onRefused={onRefused}
