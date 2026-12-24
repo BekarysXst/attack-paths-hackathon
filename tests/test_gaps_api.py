@@ -312,7 +312,8 @@ def test_plan_is_refused_after_the_lab_changed(tmp_path: Path, inv: InventoryCon
         _operator_client(client)
         snapshot_id = _clean_baseline(client, inv)
         client.post(REPORTS, json=_app_report(inv, open_ssh=True))
-        assert _start(client, "measure", "M-01", snapshot_id=snapshot_id).status_code == 409
+        refused = _start(client, "measure", "M-01", snapshot_id=snapshot_id)
+        assert (refused.status_code, refused.json()["error_code"]) == (409, "plan_outdated")
 
 
 def test_double_clicks_start_one_action(tmp_path: Path) -> None:

@@ -294,6 +294,18 @@ class DemoServer {
     if (this.round?.id !== id) {
       throw new Refusal(404, "not_found", "Раунд не найден");
     }
+    const round = this.round;
+    // Как на сервере: через 120 с после изменения без нового пути раунд заканчивается сам.
+    if (
+      round.active &&
+      round.status === "running" &&
+      (round.change_offset_ms ?? null) !== null &&
+      !round.open_questions &&
+      round.new_conditional_path_ids!.length === 0 &&
+      this.sinceChange(round) >= round.limit_ms
+    ) {
+      return this.closeRound(id, { reason: "", conclude: true });
+    }
     const { active, ...view } = this.round;
     const passed = Date.now() - Date.parse(view.started_at);
     const checked = view.status === "running" && view.changes!.length > 0 && passed - this.noticedAt > CHECKED_MS;
@@ -337,9 +349,11 @@ class DemoServer {
   }
 
   private closeRound(id: string, how: { shown: string } | { reason: string; conclude?: boolean }): JuryRound {
-    this.roundView(id);
+    if (this.round?.id !== id) {
+      throw new Refusal(404, "not_found", "Раунд не найден");
+    }
     const round = this.round;
-    if (!round?.active) {
+    if (!round.active) {
       throw new Refusal(409, "conflict", "Раунд уже завершён");
     }
     const now = Date.now();
@@ -553,7 +567,7 @@ class DemoServer {
       latest_snapshot_id: latest,
       latest_complete_snapshot_id: latest,
       active_round_id: this.round?.active ? this.round.id : null,
-      operator_code_required: true,
+      operator_code_required: false,
       decoys: { planted_node_ids: this.planted, alarms: this.alarms },
       live: {
         server_time: iso(now),

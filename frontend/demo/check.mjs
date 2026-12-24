@@ -48,11 +48,9 @@ await step('Старт: три пути, оператор, все узлы на 
   await shot('01-paths');
   return frame.evaluate("document.querySelector('header')?.innerText.replace(/\\s+/g, ' ')");
 });
-await step('Роль: наблюдатель и вход с любым кодом', async () => {
+await step('Роль: просмотр и обратно без кода', async () => {
   await frame.click('Просмотр', '[aria-label="Роль"] button');
   await frame.click('Оператор', '[aria-label="Роль"] button');
-  await frame.fill('dialog input', 'любой');
-  await frame.click('Войти как оператор');
   await frame.waitFor(`!document.querySelector('dialog') && document.querySelector('[aria-label="Роль"] [aria-pressed=true]')?.innerText === 'Оператор'`);
 });
 await step('План: другой набор правок', async () => {

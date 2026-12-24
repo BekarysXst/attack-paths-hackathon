@@ -1,5 +1,5 @@
 import { Check, Flag, Play, RefreshCw, Square } from "lucide-react";
-import { ReactNode, useState } from "react";
+import { ReactNode, useEffect, useState } from "react";
 import type { AttackPath, JuryRound, Report } from "../api/types";
 import { WeaknessPanel } from "../components/Actions";
 import { AttentionList } from "../components/AttentionList";
@@ -29,6 +29,13 @@ export function RoundView({ store, actions, controller, canOperate, onRefused }:
   const { lab, roundReading } = store;
   const [stopping, setStopping] = useState(false);
   const [concludeError, setConcludeError] = useState<string | null>(null);
+  // Кнопка «Внести» ниже таймера: когда путь найден, результат должен быть перед глазами.
+  const found = (roundReading?.round.new_path_ids.length ?? 0) > 0;
+  useEffect(() => {
+    if (found) {
+      document.querySelector("main.side")?.scrollTo({ top: 0 });
+    }
+  }, [found]);
   if (!lab) {
     return <Empty title="Раунд станет доступен, когда ответит сервер" />;
   }
