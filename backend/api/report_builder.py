@@ -215,7 +215,9 @@ def _compute_summary(
             "Нарушена изоляция служебной сети mgmt: стенд не соответствует заявленной конфигурации"
         )
 
-    elif snapshot.completeness != SnapshotCompleteness.COMPLETE or not eval_res.complete_search:
+    elif snapshot.completeness != SnapshotCompleteness.COMPLETE or (
+        not eval_res.complete_search and eval_res.found_confirmed_count == 0
+    ):
         verdict = OverallVerdict.INCOMPLETE_CHECK
         green_allowed = False
         if snapshot.completeness != SnapshotCompleteness.COMPLETE:
@@ -310,7 +312,8 @@ def _compute_summary(
         green_allowed = False
         if eval_res.found_confirmed_count > 0:
             n_conf = eval_res.found_confirmed_count
-            blocked_reasons.append(f"Найдено подтверждённых путей: {n_conf}")
+            at_least = "не менее " if eval_res.count_lower_bound_only else ""
+            blocked_reasons.append(f"Найдено подтверждённых путей: {at_least}{n_conf}")
             if eval_res.count_lower_bound_only:
                 headline = (
                     f"До {target_label} найдено не менее {n_conf} "
@@ -358,6 +361,9 @@ def _compute_summary(
             subheadline = "Для плана не хватает данных, нужна полная проверка"
         else:
             subheadline = "Требуется применение и проверка защитных мер"
+        n_shown = len(eval_res.confirmed_paths)
+        if n_shown < eval_res.found_confirmed_count:
+            subheadline += f". Показаны {n_shown} самых простых путей из {at_least}{n_conf}"
 
         verdict_text = f"{headline}. {subheadline}"
 
@@ -439,6 +445,24 @@ def build_report(
         working_operations=judged_operations,
         attention_items=build_attention_items(inventory, snapshot),
         graph=graph,
+    )
+
+
+def with_paths_shown(
+    report: Report, inventory: InventoryConfig, paths: Sequence[AttackPath]
+) -> Report:
+    """Add paths that the length limit cut from the list, for example the new paths of a round."""
+    listed = {p.id for p in report.confirmed_paths}
+    extra = [p for p in paths if p.id not in listed]
+    if not extra:
+        return report
+    shown = [*report.confirmed_paths, *extra]
+    return report.model_copy(
+        update={
+            "confirmed_paths": shown,
+            "graph": _build_graph(inventory, report.snapshot, shown),
+            "summary": report.summary.model_copy(update={"shown_confirmed_count": len(shown)}),
+        }
     )
 
 
@@ -562,6 +586,7 @@ def compare_reports(
         ("до", before_snap, before_report),
         ("после", after_snap, after_report),
     ):
+        totals = report.summary
         if snap.completeness != SnapshotCompleteness.COMPLETE:
             reasons = "; ".join(snap.missing_reasons[:3])
             refusal_reasons.append(
@@ -574,7 +599,10 @@ def compare_reports(
             )
         elif report.summary.truncated or report.summary.count_lower_bound_only:
             refusal_reasons.append(
-                f"В снимке «{label}» список путей неполный: превышен лимит расчёта"
+                f"В снимке «{label}» список путей неполный: показано "
+                f"{totals.shown_confirmed_count + totals.shown_conditional_count} из "
+                + ("не менее " if totals.count_lower_bound_only else "")
+                + str(totals.found_confirmed_count + totals.found_conditional_count)
             )
 
     weights_changed = before_snap.weights_version != after_snap.weights_version

@@ -83,8 +83,11 @@ def _forecast(
 ) -> tuple[PlanForecast, ModelEvaluationResult]:
     """Run the full model on a changed copy of facts."""
     after = _evaluate(inventory, weights, snapshot, goal_id, measures)
-    before_ids = {p.id for p in baseline.confirmed_paths}
-    after_ids = {p.id for p in after.confirmed_paths}
+    before_ids = set(baseline.confirmed_path_ids)
+    after_ids = set(after.confirmed_path_ids)
+    # An unfinished list proves neither that a path is gone nor that it is new.
+    gone = set() if after.count_lower_bound_only else before_ids - after_ids
+    new = set() if baseline.count_lower_bound_only else after_ids - before_ids
     broken = _broken_by(inventory, snapshot, measures)
     blind = any(m.breaks_observability for m in measures)
     forecast = PlanForecast(
@@ -92,9 +95,9 @@ def _forecast(
         baseline_conditional_count=baseline.found_conditional_count,
         predicted_confirmed_count=after.found_confirmed_count,
         predicted_conditional_count=after.found_conditional_count,
-        eliminated_path_ids=sorted(before_ids - after_ids),
+        eliminated_path_ids=sorted(gone),
         remaining_path_ids=sorted(before_ids & after_ids),
-        newly_introduced_path_ids=sorted(after_ids - before_ids),
+        newly_introduced_path_ids=sorted(new),
         affected_operations=sorted({s for m in measures for s in m.affected_services}),
         breaks_operations=broken,
         breaks_observability=blind,

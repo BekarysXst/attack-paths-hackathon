@@ -342,6 +342,8 @@ def evaluate_model(
         conditional_paths=conditional_paths[:max_paths],
         found_confirmed_count=found_confirmed,
         found_conditional_count=found_conditional,
+        confirmed_path_ids=[p.id for p in confirmed_paths],
+        conditional_path_ids=[p.id for p in conditional_paths],
         evaluation_notes=notes,
     )
 

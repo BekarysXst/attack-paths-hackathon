@@ -1192,8 +1192,7 @@ def test_defect_harmful_catalog_measure_hides_the_derived_one() -> None:
     assert plan.optimality_status == PlanOptimalityStatus.MINIMAL_PROVEN
 
 
-@pytest.mark.xfail(strict=True, reason="solver._forecast compares lists cut to 100 paths")
-def test_defect_forecast_calls_old_hidden_paths_new() -> None:
+def test_forecast_does_not_call_old_hidden_paths_new() -> None:
     """11 keys to app times 10 credentials to db: 110 paths, 10 of them are not shown."""
     stand = lab()
     names = [f"SHA256:{n:043}" for n in range(11)]

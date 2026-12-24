@@ -11,6 +11,7 @@ from typing import Literal
 
 from backend.api.errors import ApiProblem, bad_request, conflict, not_found
 from backend.api.publication import assemble_report, not_run_operations
+from backend.api.report_builder import with_paths_shown
 from backend.api.state import AppState
 from backend.contracts import (
     FactSource,
@@ -37,6 +38,8 @@ ACTIVE_STATUSES = (RoundStatus.RUNNING, RoundStatus.AWAITING_RENDER)
 COMPLETED_STATUSES = (RoundStatus.COMPLETED_WITHIN_LIMIT, RoundStatus.COMPLETED_OVER_LIMIT)
 _CLOCK_TOLERANCE_MS = 2000
 _MAX_EVENTS = 200
+_ALL_PATHS = 1_000_000
+_NEW_PATHS_SHOWN = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +191,7 @@ def start_round(state: AppState, body: RoundStartRequest, moment: Moment) -> Jur
 
 
 def _evaluate(state: AppState, snapshot: Snapshot) -> ModelEvaluationResult:
+    """Every path, not the shortened list of a report: a new path may be at its very end."""
     return evaluate_model(
         inventory=state.inventory,
         weights=state.weights,
@@ -195,6 +199,7 @@ def _evaluate(state: AppState, snapshot: Snapshot) -> ModelEvaluationResult:
         goal_id=snapshot.goal_id,
         completeness=snapshot.completeness,
         mgmt_isolation_ok=snapshot.mgmt_isolation_ok,
+        max_paths=_ALL_PATHS,
     )
 
 
@@ -312,7 +317,11 @@ def track_round_change(
         )
         new_paths = {p.id for p in result.confirmed_paths} - known
         if new_paths:
-            report = assemble_report(state, snapshot, not_run_operations(state.inventory))
+            report = with_paths_shown(
+                assemble_report(state, snapshot, not_run_operations(state.inventory)),
+                state.inventory,
+                [p for p in result.confirmed_paths if p.id in new_paths][:_NEW_PATHS_SHOWN],
+            )
             with state.db.transaction():
                 state.db.save_snapshot_with_report(
                     snapshot, report, facts_fingerprint=facts_fingerprint(snapshot.facts)
@@ -337,8 +346,12 @@ def advance_round_with_report(state: AppState, snapshot: Snapshot, report: Repor
         if baseline is None:
             return
         known, _ = _baseline_path_ids(state, baseline)
-        new_paths = {p.id for p in report.confirmed_paths} - known
+        new_paths = {p.id for p in _evaluate(state, snapshot).confirmed_paths} - known
         if not new_paths:
+            return
+        if not new_paths & {p.id for p in report.confirmed_paths}:
+            # The saved report cannot show them: publish one that does.
+            track_round_change(state, source=FactSource.AUTO)
             return
         observed = _with_observation(
             state,
