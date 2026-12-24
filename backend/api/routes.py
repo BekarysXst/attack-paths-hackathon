@@ -534,6 +534,9 @@ def build_api_router() -> APIRouter:
         if body.kind == "measure":
             return state.actions.apply_measures(_measures_to_run(state, body))
         if body.kind == "restore":
+            # It reopens the original paths, and the round would count them as a finding.
+            if state.db.get_active_round() is not None:
+                raise conflict("Идёт раунд жюри. Сначала остановите его, затем возвращайте стенд")
             return state.actions.restore()
         if len(body.target_ids) != 1:
             raise bad_request("Нужно указать одну цель действия", field="target_ids")

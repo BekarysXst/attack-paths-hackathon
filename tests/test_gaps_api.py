@@ -272,8 +272,7 @@ def _operator_client(client: TestClient) -> None:
 
 
 def test_restore_is_refused_or_recorded_in_a_round(tmp_path: Path, inv: InventoryConfig) -> None:
-    # ПАДАЕТ: возврат стенда откатывает меры и сам открывает пути. Раунд засчитает их как
-    # находку, а в его записи нет следа, что изменение сделала кнопка возврата.
+    """Restoring reopens the original paths: the round must not count them as a finding."""
     with _lab(tmp_path, ON) as (client, _):
         _operator_client(client)
         round_id = _start_round(client, _clean_baseline(client, inv))["id"]
