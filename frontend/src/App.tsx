@@ -2,6 +2,7 @@ import { Component, ReactNode, useCallback, useEffect, useRef, useState } from "
 import { DecoyAlarms } from "./components/Decoy";
 import { OperatorCodeDialog } from "./components/OperatorCodeDialog";
 import { RoundStrip } from "./components/RoundTimer";
+import { Stage } from "./components/Stage";
 import { TopBar } from "./components/TopBar";
 import { Notice } from "./components/ui";
 import { useActions } from "./hooks/useActions";
@@ -73,29 +74,35 @@ export function App() {
   }, [view]);
 
   const { roundReading } = store;
+  // «Факты» и «Карта» — справочные листы, остальные экраны лежат поверх общей сцены.
+  const sheet = view === "facts" || view === "map";
   return (
-    <div className="shell">
+    <div className="shell" data-view={view}>
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); main.current?.focus(); }}>
         К содержимому
       </a>
-      <TopBar store={store} identity={identity} />
-      <nav className="tabs" aria-label="Разделы">
-        {VIEWS.map((v) => (
-          <a
-            key={v.id}
-            href={`#${v.id}`}
-            className={"detail" in v ? "tab-detail" : undefined}
-            aria-current={view === v.id ? "page" : undefined}
-          >
-            {v.label}
-          </a>
-        ))}
-      </nav>
+      <Stage store={store} view={view} hidden={sheet} />
+      <TopBar store={store} identity={identity}>
+        <nav className="tabs" aria-label="Разделы">
+          {VIEWS.map((v) => (
+            <a
+              key={v.id}
+              href={`#${v.id}`}
+              className={"detail" in v ? "tab-detail" : undefined}
+              aria-current={view === v.id ? "page" : undefined}
+            >
+              {v.label}
+            </a>
+          ))}
+        </nav>
+      </TopBar>
+      <div className="alerts">
       {roundReading && isRoundActive(roundReading.round) && view !== "round" && (
         <RoundStrip reading={roundReading} store={store} onOpen={openRound} />
       )}
       <DecoyAlarms store={store} />
-      <main id="main" ref={main} tabIndex={-1}>
+      </div>
+      <main id="main" ref={main} tabIndex={-1} className={sheet ? "sheet" : "side"}>
         {identity.notice && (
           <Notice tone="warn" title={identity.notice} onClose={identity.clearNotice} live="alert" />
         )}
@@ -109,7 +116,7 @@ export function App() {
         )}
         <ViewBoundary key={view}>
           {view === "paths" && (
-            <PathsView store={store} canOperate={identity.canOperate} onRefused={onRefused} open={open} />
+            <PathsView store={store} actions={actions} canOperate={identity.canOperate} onRefused={onRefused} open={open} />
           )}
           {view === "plan" && (
             <PlanView
