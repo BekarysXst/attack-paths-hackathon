@@ -1216,11 +1216,27 @@ def test_defect_forecast_calls_old_hidden_paths_new() -> None:
     assert not set(forecast.newly_introduced_path_ids) & every
 
 
-@pytest.mark.xfail(strict=True, reason="solver returns an empty plan when the search budget ends")
-def test_defect_interrupted_search_still_offers_a_closing_plan() -> None:
-    """All admissible measures together do close the stand, but the operator gets nothing."""
+def test_calculation_limit_never_hides_reachability_and_shows_only_true_paths() -> None:
+    """Whatever the limit, a reachable goal has a path and every listed set is truly minimal."""
+    stand = lab()
+    sure, _ = Oracle(stand).answer(admin=False)
+    for limit in (1, 10, 30, 100, 300):
+        res = evaluate_model(
+            inventory=inventory_for(stand, INV),
+            weights=WEIGHTS,
+            facts=render(stand),
+            goal_id="db_any",
+            max_operations=limit,
+        )
+        listed, maybe = found_sets(res)
+        assert listed and listed <= sure and not maybe
+        assert res.count_lower_bound_only == (listed != sure) or listed == sure
+
+
+def test_interrupted_search_still_offers_a_closing_plan() -> None:
+    """The limit is spent: the operator still gets a closing plan, not called minimal."""
     plan = solve(lab(), render(lab()), CATALOG, budget=8)
-    assert plan.optimality_status != PlanOptimalityStatus.INFEASIBLE_CONFLICT
+    assert plan.optimality_status == PlanOptimalityStatus.FEASIBLE_UNPROVEN
     assert plan.measures and plan.forecast.all_paths_eliminated
 
 

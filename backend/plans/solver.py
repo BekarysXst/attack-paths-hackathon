@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from itertools import combinations
 
 from backend.contracts.api import PlanPreviewResponse, RejectedMeasureInfo
-from backend.contracts.common import AccessLevel, PlanOptimalityStatus
+from backend.contracts.common import AccessLevel, PlanOptimalityStatus, SnapshotCompleteness
 from backend.contracts.config_schemas import (
     CatalogConfig,
     InventoryConfig,
@@ -32,12 +32,14 @@ from backend.contracts.domain import (
     Snapshot,
 )
 from backend.model.edges import State, build_attack_graph
-from backend.model.engine import evaluate_model
+from backend.model.engine import DEFAULT_MAX_OPERATIONS, evaluate_model
 from backend.model.facts_index import build_index
 from backend.model.provenance import goal_reachable
 from backend.plans.effects import apply_measures_to_facts, broken_operations
 
 _PROOF_ROWS = 64
+_PROOF_ROW_OPERATIONS = 300_000
+_MAX_MODEL_RUNS = 3000
 _RESIDUAL_SHOWN = 5
 
 
@@ -47,6 +49,8 @@ def _evaluate(
     snapshot: Snapshot,
     goal_id: str,
     measures: Sequence[RemediationMeasureSpec] = (),
+    *,
+    max_operations: int = DEFAULT_MAX_OPERATIONS,
 ) -> ModelEvaluationResult:
     return evaluate_model(
         inventory=inventory,
@@ -55,6 +59,7 @@ def _evaluate(
         goal_id=goal_id,
         completeness=snapshot.completeness,
         mgmt_isolation_ok=snapshot.mgmt_isolation_ok,
+        max_operations=max_operations,
     )
 
 
@@ -210,7 +215,13 @@ def preview_remediation_plan(
 
 
 class _Search:
-    """Exhaustive search over admissible measures in order of set size."""
+    """Exhaustive search over admissible measures in order of set size.
+
+    A change never opens a path, so if a set leaves a path then every part of it does too. Each
+    failed set is therefore grown to a largest set that still leaves a path (`_open_sets`), and all
+    its parts are rejected later without running the model again. Limits are counted in operations,
+    not in seconds: the same snapshot always gives the same plan.
+    """
 
     def __init__(
         self,
@@ -226,6 +237,9 @@ class _Search:
         self.inventory, self.weights = inventory, weights
         self.snapshot, self.goal_id = snapshot, goal_id
         self.measures = sorted(measures, key=lambda m: (m.origin != "catalog", m.ops_cost, m.id))
+        self._bit = {m.id: 1 << i for i, m in enumerate(self.measures)}
+        self._open_sets: list[int] = []
+        self._model_runs = 0
         self.budget = budget
         self.max_size = len(measures) if max_size is None else min(max_size, len(measures))
         self.checked = 0
@@ -239,23 +253,67 @@ class _Search:
 
     def closes_everything(self, measures: Sequence[RemediationMeasureSpec]) -> bool:
         """Yes/no answer that covers confirmed and conditional moves alike."""
+        mask = self._mask(measures)
+        if any(mask & known == mask for known in self._open_sets):
+            return False
+        if self._closed_by_model(measures):
+            return True
+        self._remember_open_set(measures)
+        return False
+
+    def _mask(self, measures: Sequence[RemediationMeasureSpec]) -> int:
+        return sum(self._bit[m.id] for m in measures)
+
+    def _closed_by_model(self, measures: Sequence[RemediationMeasureSpec]) -> bool:
+        self._model_runs += 1
         facts = apply_measures_to_facts(self.snapshot.facts, measures)
         graph = build_attack_graph(build_index(self.inventory, facts))
         return not goal_reachable(graph.edges, graph, self._start, self._target, self._need_admin)
+
+    def _remember_open_set(self, measures: Sequence[RemediationMeasureSpec]) -> None:
+        """Add every measure that still leaves a path; whole groups are tried first."""
+        grown = list(measures)
+        taken = {m.id for m in measures}
+        groups = [[m for m in self.measures if m.id not in taken]]
+        while groups:
+            group = groups.pop()
+            if not group:
+                continue
+            if not self._closed_by_model([*grown, *group]):
+                grown += group
+            elif len(group) > 1:
+                half = len(group) // 2
+                groups += [group[half:], group[:half]]
+        self._open_sets.append(self._mask(grown))
 
     def _reject(self, combo: Sequence[RemediationMeasureSpec], broken: list[str]) -> None:
         self.rejected_total += 1
         if len(self.rejected) >= _PROOF_ROWS:
             return
-        left = _evaluate(self.inventory, self.weights, self.snapshot, self.goal_id, combo)
+        left = _evaluate(
+            self.inventory,
+            self.weights,
+            self.snapshot,
+            self.goal_id,
+            combo,
+            max_operations=_PROOF_ROW_OPERATIONS,
+        )
         self.rejected.append(
             RejectedSubsetCheck(
                 measure_ids=[m.id for m in combo],
                 reason="breaks_operation" if broken else "residual_paths",
-                remaining_paths_count=left.found_confirmed_count + left.found_conditional_count,
+                # An unfinished count is not shown as if it were exact.
+                remaining_paths_count=(
+                    None
+                    if left.count_lower_bound_only
+                    else left.found_confirmed_count + left.found_conditional_count
+                ),
                 broken_operations=broken,
             )
         )
+
+    def _out_of_budget(self) -> bool:
+        return self.checked >= self.budget or self._model_runs >= _MAX_MODEL_RUNS
 
     def run(self, *, new_only: bool = False) -> list[RemediationMeasureSpec] | None:
         """Smallest closing set; `new_only` skips sets of approved measures checked before."""
@@ -266,7 +324,7 @@ class _Search:
             for combo in combinations(self.measures, size):
                 if new_only and all(m.origin == "catalog" for m in combo):
                     continue
-                if self.checked >= self.budget:
+                if self._out_of_budget():
                     self.hit_limit = True
                     return best[1] if best else None
                 self.checked += 1
@@ -288,6 +346,34 @@ class _Search:
                 return best[1]
         return None
 
+    def any_closing_set(self) -> list[RemediationMeasureSpec] | None:
+        """A closing set without redundant measures, for when the exhaustive search ran out.
+
+        It is not claimed to be the smallest. The result is still checked by the full model.
+        """
+        chosen: list[RemediationMeasureSpec] = []
+        while not self.closes_everything(chosen):
+            mask = self._mask(chosen)
+            unhit = [known for known in self._open_sets if mask & known == mask]
+            useful = [
+                (sum(not known & self._bit[m.id] for known in unhit), -order, m)
+                for order, m in enumerate(self.measures)
+                if not mask & self._bit[m.id]
+            ]
+            for hits, _, measure in sorted(useful, key=lambda item: item[:2], reverse=True):
+                if not hits:
+                    return None
+                if not _broken_by(self.inventory, self.snapshot, [*chosen, measure]):
+                    chosen.append(measure)
+                    break
+            else:
+                return None
+        for measure in sorted(chosen, key=lambda m: self._bit[m.id], reverse=True):
+            fewer = [m for m in chosen if m.id != measure.id]
+            if self.closes_everything(fewer):
+                chosen = fewer
+        return chosen
+
 
 def solve_remediation_plan(
     *,
@@ -297,7 +383,7 @@ def solve_remediation_plan(
     snapshot: Snapshot,
     goal_id: str | None = None,
     baseline_eval: ModelEvaluationResult | None = None,
-    max_search_evaluations: int = 3000,
+    max_search_evaluations: int = 300_000,
     max_subset_size: int | None = None,
     extra_measures: Sequence[RemediationMeasureSpec] = (),
 ) -> RemediationPlan:
@@ -362,8 +448,13 @@ def solve_remediation_plan(
             auto_remediate=False,
         )
 
+    # The model always reports at least one path of a reachable goal, so a reached calculation limit
+    # makes the list of paths shorter but never makes the snapshot itself incomplete.
+    data_complete = (
+        snapshot.completeness == SnapshotCompleteness.COMPLETE and snapshot.mgmt_isolation_ok
+    )
     no_paths = base.found_confirmed_count == 0 and base.found_conditional_count == 0
-    if no_paths and base.complete_search:
+    if no_paths and data_complete:
         return result(PlanOptimalityStatus.MINIMAL_PROVEN, "Минимальный план")
     if no_paths:
         return result(
@@ -389,6 +480,8 @@ def solve_remediation_plan(
         if max_subset_size is None and not search.closes_everything(measures):
             continue
         chosen = search.run()
+        if chosen is None and search.hit_limit and max_subset_size is None:
+            chosen = search.any_closing_set()
         if chosen is None:
             if search.hit_limit:
                 return result(
@@ -430,7 +523,7 @@ def solve_remediation_plan(
                 "Утверждённых мер недостаточно. Добавлены новые меры, их должен согласовать "
                 "владелец: " + ", ".join(new)
             )
-        if not base.complete_search:
+        if not data_complete:
             return result(
                 PlanOptimalityStatus.DATA_INCOMPLETE,
                 "Предварительный план: данные неполные",
@@ -438,13 +531,17 @@ def solve_remediation_plan(
                 search=search,
                 explanation="После полного снимка пересчитайте план: могут найтись другие пути.",
             )
+        suffix = f" {note}" if note else ""
         if search.hit_limit:
             return result(
                 PlanOptimalityStatus.FEASIBLE_UNPROVEN,
                 "Подходящий план, минимальность не подтверждена",
                 chosen,
                 search=search,
-                explanation=note,
+                explanation=(
+                    f"План закрывает все пути. Проверено {search.checked} наборов мер, лимит "
+                    "исчерпан: план с меньшим числом мер не исключён." + suffix
+                ),
             )
         return result(
             PlanOptimalityStatus.MINIMAL_PROVEN,
