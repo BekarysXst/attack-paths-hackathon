@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from test_actions import OPERATOR, TOKENS
+from test_actions import OPERATOR, TOKENS, _run_everything, _snapshot, _start
 from test_actions import lab as lab
 
 from backend.api.state import AppState
@@ -113,6 +113,52 @@ def test_node_runs_decoy_commands_from_its_allowlist(
     assert ran == []
 
 
+def test_long_journal_is_read_whole_after_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A partial count looks like a recreated node, and the same attempts are counted twice."""
+    monkeypatch.setattr(agent, "MAX_SSHD_LOG_CHUNK", 64)
+    journal = tmp_path / "sshd.log"
+    journal.write_text((_refused() + "Connection from 172.30.0.14\n" * 9) * 5, encoding="utf-8")
+    assert agent.RejectedKeyLog(journal).report()[0]["count"] == 5
+
+
+def test_storm_of_other_keys_does_not_hide_the_decoy(tmp_path: Path) -> None:
+    journal = tmp_path / "sshd.log"
+    storm = [f"SHA256:{i:043d}" for i in range(agent.MAX_REJECTED_KEYS + 50)]
+    journal.write_text("".join(_refused(key=k) for k in storm), encoding="utf-8")
+    log = agent.RejectedKeyLog(journal)
+    log.refresh()
+    with journal.open("a", encoding="utf-8") as fh:
+        fh.write(_refused())
+    report = log.report()
+    assert len(report) == agent.MAX_REJECTED_KEYS
+    assert DECOY in {entry["key_id"] for entry in report}
+    _report("db", keys=[], rejected=report)  # the service accepts a list this long
+
+
+def test_replaced_journal_is_noticed_even_when_it_is_longer(tmp_path: Path) -> None:
+    journal = tmp_path / "sshd.log"
+    journal.write_text(_refused(), encoding="utf-8")
+    log = agent.RejectedKeyLog(journal)
+    log.refresh()
+    fresh = tmp_path / "new.log"
+    fresh.write_text(_refused() + "noise\n" * 100, encoding="utf-8")
+    fresh.replace(journal)
+    assert log.report()[0]["count"] == 2
+
+
+def test_key_planted_while_the_report_is_collected_is_a_decoy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marks = iter([set(), set(), {DECOY}])  # the mark appears between two readings
+    monkeypatch.setattr(agent, "_lab_label_ids", lambda _path: next(marks, {DECOY}))
+    found = {"user": "ops", "key_id": DECOY, "requires_admin": False, "origin": "ssh_dir"}
+    monkeypatch.setattr(agent, "_collect_ssh_dir_keys", lambda _account: [dict(found)])
+    (item,) = agent.collect_public_key_identities(tmp_path, [None])
+    assert item["origin"] == "decoy"
+
+
 # ------------------------------------------------------------------ the service raises an alarm
 
 
@@ -188,6 +234,154 @@ def test_screen_can_plant_and_remove_a_decoy(lab: tuple[TestClient, AppState]) -
     )
     assert [t["args"] for t in tasks.json()["tasks"]] == [["plant-decoy"]], tasks.text
     assert client.get("/api/v1/lab").json()["decoys"] == {"planted_node_ids": [], "alarms": []}
+
+
+def _watch(state: AppState) -> Any:
+    state.decoys.observe(_report("app", keys=[_key("decoy")], rejected=[]))
+    return state.decoys
+
+
+def _seen(watch: Any) -> list[tuple[str, str, int]]:
+    return [(a.kind, a.seen_node_id, a.attempts) for a in watch.state().alarms]
+
+
+def test_attempt_after_the_node_was_recreated_is_not_lost(
+    lab: tuple[TestClient, AppState],
+) -> None:
+    watch = _watch(lab[1])
+    watch.observe(_report("db", keys=[], rejected=[_hit(2)]))
+    watch.observe(_report("db", keys=[], rejected=[]))  # a new container, an empty journal
+    watch.observe(_report("db", keys=[], rejected=[_hit(2)]))
+    assert _seen(watch) == [("used", "db", 4)]
+
+
+def test_late_report_does_not_repeat_the_alarm(lab: tuple[TestClient, AppState]) -> None:
+    watch = _watch(lab[1])
+    late = _report("db", keys=[], rejected=[_hit(3)])
+    newest = _report("db", keys=[], rejected=[_hit(5)])
+    watch.observe(newest)
+    watch.observe(late)
+    watch.observe(_report("db", keys=[], rejected=[_hit(5)]))
+    assert _seen(watch) == [("used", "db", 5)]
+
+
+def test_decoy_that_vanished_for_a_moment_keeps_its_alarms(
+    lab: tuple[TestClient, AppState],
+) -> None:
+    watch = _watch(lab[1])
+    watch.observe(_report("db", keys=[], rejected=[_hit(2)]))
+    watch.observe(_report("app", keys=[], rejected=[]))
+    watch.observe(_report("app", keys=[_key("decoy")], rejected=[]))
+    assert _seen(watch) == [("used", "db", 2)]
+    watch.observe(_report("db", keys=[], rejected=[_hit(2)]))
+    assert _seen(watch) == [("used", "db", 2)]
+
+
+def test_key_stolen_before_the_replanting_still_raises_the_alarm(
+    lab: tuple[TestClient, AppState],
+) -> None:
+    watch = _watch(lab[1])
+    watch.observe(_report("ws", keys=[_key("ssh_dir")], rejected=[]))
+    watch.observe(_report("db", keys=[], rejected=[_hit(1)]))
+    watch.observe(_report("app", keys=[], rejected=[]))
+    watch.observe(_report("app", keys=[_key("decoy", OTHER)], rejected=[]))
+    # What was already known does not come back by itself...
+    watch.observe(_report("ws", keys=[_key("ssh_dir")], rejected=[]))
+    watch.observe(_report("db", keys=[], rejected=[_hit(1)]))
+    assert _seen(watch) == []
+    # ...but the stolen key is still a decoy.
+    watch.observe(_report("db", keys=[], rejected=[_hit(2)]))
+    assert _seen(watch) == [("used", "db", 1)]
+
+
+def test_second_theft_is_news(lab: tuple[TestClient, AppState]) -> None:
+    watch = _watch(lab[1])
+    watch.observe(_report("ws", keys=[_key("ssh_dir")], rejected=[]))
+    (first,) = watch.state().alarms
+    watch.observe(_report("ws", keys=[_key("ssh_dir")], rejected=[]))
+    assert watch.state().alarms == [first]
+    watch.observe(_report("ws", keys=[], rejected=[]))
+    watch.observe(_report("ws", keys=[_key("ssh_dir")], rejected=[]))
+    (again,) = watch.state().alarms
+    assert (again.id, again.first_at) == (first.id, first.first_at)
+    assert again.last_at > first.last_at and again.attempts == first.attempts + 1
+
+
+def test_another_node_cannot_claim_the_decoy_as_its_own(
+    lab: tuple[TestClient, AppState],
+) -> None:
+    watch = _watch(lab[1])
+    watch.observe(_report("dev", keys=[_key("decoy")], rejected=[]))
+    assert watch.state().planted_node_ids == ["app"]
+    assert _seen(watch) == [("copied", "dev", 0)]
+    watch.observe(_report("app", keys=[_key("decoy")], rejected=[]))
+    assert _seen(watch) == [("copied", "dev", 0)]
+
+
+def test_working_key_declared_a_decoy_raises_nothing(lab: tuple[TestClient, AppState]) -> None:
+    client, state = lab
+    _snapshot(client, state)
+    reports = state.db.get_latest_agent_reports()
+    trusted = next(k.key_id for r in reports.values() for k in r.report.authorized_keys)
+    watch = state.decoys
+    watch.observe(_report("dev", keys=[_key("decoy", trusted)], rejected=[]))
+    assert watch.state().planted_node_ids == []
+    watch.observe(_report("ws", keys=[_key("lab_label", trusted)], rejected=[]))
+    assert watch.state().alarms == []
+
+
+def test_two_decoys_live_separately(lab: tuple[TestClient, AppState]) -> None:
+    watch = _watch(lab[1])
+    watch.observe(_report("bak", keys=[_key("decoy", OTHER)], rejected=[]))
+    watch.observe(_report("db", keys=[], rejected=[_hit(1), _hit(2, OTHER)]))
+    assert {(a.decoy_node_id, a.attempts) for a in watch.state().alarms} == {("app", 1), ("bak", 2)}
+    watch.observe(_report("bak", keys=[_key("decoy", "SHA256:" + "N" * 43)], rejected=[]))
+    assert [a.decoy_node_id for a in watch.state().alarms] == ["app"]
+
+
+def test_storm_of_names_stays_readable_and_loses_nothing(
+    lab: tuple[TestClient, AppState],
+) -> None:
+    watch = _watch(lab[1])
+    watch.observe(_report("ws", keys=[_key("ssh_dir")], rejected=[]))
+    storm = [{**_hit(1), "user": f"user{i}"} for i in range(150)]
+    for _ in range(3):
+        watch.observe(_report("db", keys=[], rejected=storm))
+    alarms = watch.state().alarms
+    assert len(alarms) < 10
+    assert sum(a.attempts for a in alarms) == 150
+    assert "copied" in {a.kind for a in alarms}
+
+
+def test_made_up_fingerprint_raises_nothing(lab: tuple[TestClient, AppState]) -> None:
+    watch = _watch(lab[1])
+    watch.observe(_report("db", keys=[], rejected=[_hit(9, "SHA256:" + "Z" * 43)]))
+    assert watch.state().alarms == []
+
+
+def test_restoring_the_stand_removes_a_decoy_planted_by_hand(
+    lab: tuple[TestClient, AppState],
+) -> None:
+    client, state = lab
+    state.decoys.observe(_report("ws", keys=[_key("decoy")], rejected=[]))
+    assert _start(client, "restore").status_code == 200
+    assert ("ws", ["remove-decoy"]) in _run_everything(client)
+
+
+def test_decoy_does_not_make_the_plan_or_the_round_look_changed() -> None:
+    from test_foresight import _real
+
+    from backend.contracts import FactType
+    from backend.snapshots.diff import diff_facts, facts_fingerprint
+
+    closed = _real("stand_closed")
+    key = next(f for f in closed.facts if f.fact_type == FactType.SSH_KEY_IDENTITY)
+    planted = key.model_copy(
+        update={"id": "decoy", "attributes": {**key.attributes, "key_id": DECOY, "origin": "decoy"}}
+    )
+    after = [*closed.facts, planted]
+    assert facts_fingerprint(after) == facts_fingerprint(closed.facts)
+    assert diff_facts(closed.facts, after).changes == []
 
 
 # ------------------------------------------------------------------ the model stays honest

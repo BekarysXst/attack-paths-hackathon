@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import threading
+from datetime import datetime, timedelta
 
 from pydantic import Field
 
@@ -23,6 +24,8 @@ from backend.contracts import (
 from backend.snapshots import Database
 
 _MAX_ALARMS = 50
+_MAX_NAMES = 5  # different login names from one address shown separately
+_LATE = timedelta(seconds=15)  # a longer step back means the clock of the node was changed
 
 
 class _Stored(StrictModel):
@@ -30,7 +33,9 @@ class _Stored(StrictModel):
 
     decoys: dict[str, str] = Field(default_factory=dict)  # key fingerprint -> its node
     planted: dict[str, str] = Field(default_factory=dict)  # node -> key lying there now
+    copies: dict[str, list[str]] = Field(default_factory=dict)  # node -> stolen keys lying there
     seen_counts: dict[str, int] = Field(default_factory=dict)
+    reported: dict[str, datetime] = Field(default_factory=dict)  # node -> time of its last report
     alarms: dict[str, DecoyAlarm] = Field(default_factory=dict)
 
 
@@ -64,59 +69,106 @@ class DecoyWatch:
     def observe(self, report: AgentNodeReport) -> None:
         """Take one accepted report into account."""
         with self._lock:
-            before = self._stored.model_dump_json()
-            node = report.node_id
-            planted = [i.key_id for i in report.public_key_identities if i.origin == "decoy"]
-            if planted:
-                if self._stored.planted.get(node) != planted[0]:
-                    self._forget(node)
-                self._stored.planted[node] = planted[0]
-                self._stored.decoys[planted[0]] = node
-            else:
-                self._stored.planted.pop(node, None)
-            for item in report.public_key_identities:
-                home = self._stored.decoys.get(item.key_id)
-                if home is not None and home != node and item.origin != "decoy":
-                    self._raise("copied", item.key_id, node, None, item.user, hits=0)
-            for rejected in report.rejected_keys:
-                if rejected.key_id not in self._stored.decoys:
-                    continue
-                source_ip = str(rejected.source_ip)
-                counter = f"{node}|{source_ip}|{rejected.user}|{rejected.key_id}"
-                known = self._stored.seen_counts.get(counter, 0)
-                # A smaller number means the node was recreated and its journal began anew.
-                new = rejected.count - known if rejected.count >= known else rejected.count
-                self._stored.seen_counts[counter] = rejected.count
-                if new > 0:
-                    self._raise("used", rejected.key_id, node, source_ip, rejected.user, hits=new)
-            after = self._stored.model_dump_json()
-            if after != before:
-                self._db.save_decoys(after)
+            node, stored = report.node_id, self._stored
+            last = stored.reported.get(node)
+            if last is not None and timedelta(0) < last - report.reported_at <= _LATE:
+                return  # overtaken by a newer report, its counters are already in
+            before = stored.model_dump_json(exclude={"reported"})
+            stored.reported[node] = report.reported_at
+            self._see_planted(report)
+            self._see_copies(report)
+            self._see_rejected(report)
+            if stored.model_dump_json(exclude={"reported"}) != before:
+                self._db.save_decoys(stored.model_dump_json())
 
-    def _forget(self, node: str) -> None:
-        """A new decoy on the node starts a new history."""
-        old = {key for key, home in self._stored.decoys.items() if home == node}
-        for key in old:
-            del self._stored.decoys[key]
-        self._stored.alarms = {
-            k: a for k, a in self._stored.alarms.items() if a.decoy_node_id != node
+    def _see_planted(self, report: AgentNodeReport) -> None:
+        node, stored = report.node_id, self._stored
+        own = [
+            i.key_id
+            for i in report.public_key_identities
+            if i.origin == "decoy" and self._home_for(i.key_id, node) == node
+        ]
+        if not own:
+            stored.planted.pop(node, None)
+            return
+        for key_id in own:
+            if key_id not in stored.decoys:
+                # A new decoy starts a new history. The old key stays known: if it was stolen,
+                # its use is still an alarm.
+                stored.alarms = {k: a for k, a in stored.alarms.items() if a.decoy_node_id != node}
+                stored.decoys[key_id] = node
+        if stored.planted.get(node) not in own:
+            stored.planted[node] = own[-1]
+
+    def _home_for(self, key_id: str, node: str) -> str | None:
+        """Node the decoy belongs to; None when a working key is declared a decoy."""
+        home = self._stored.decoys.get(key_id)
+        if home is not None:
+            return home
+        for other, latest in self._db.get_latest_agent_reports().items():
+            issued = other != node and any(
+                i.key_id == key_id and i.origin == "lab_label"
+                for i in latest.report.public_key_identities
+            )
+            if issued or any(k.key_id == key_id for k in latest.report.authorized_keys):
+                return None
+        return node
+
+    def _see_copies(self, report: AgentNodeReport) -> None:
+        node, stored = report.node_id, self._stored
+        copies = {
+            i.key_id: i.user
+            for i in report.public_key_identities
+            if stored.decoys.get(i.key_id, node) != node
         }
-        self._stored.seen_counts = {
-            k: n for k, n in self._stored.seen_counts.items() if k.rsplit("|", 1)[1] not in old
+        for key_id, user in copies.items():
+            if key_id not in stored.copies.get(node, []):
+                self._raise("copied", key_id, node, None, user, hits=0)
+        stored.copies[node] = sorted(copies)
+
+    def _see_rejected(self, report: AgentNodeReport) -> None:
+        node, stored = report.node_id, self._stored
+        counts = {
+            f"{node}|{r.source_ip}|{r.user}|{r.key_id}": r
+            for r in report.rejected_keys
+            if r.key_id in stored.decoys
         }
+        # A journal never forgets by itself: a missing or smaller number means it began anew.
+        stored.seen_counts = {
+            c: n for c, n in stored.seen_counts.items() if c in counts or c.split("|")[0] != node
+        }
+        for counter, rejected in counts.items():
+            known = stored.seen_counts.get(counter, 0)
+            new = rejected.count - known if rejected.count >= known else rejected.count
+            stored.seen_counts[counter] = rejected.count
+            if new > 0:
+                source_ip = str(rejected.source_ip)
+                self._raise("used", rejected.key_id, node, source_ip, rejected.user, hits=new)
 
     def _raise(
         self, kind: str, key_id: str, node: str, source_ip: str | None, user: str, *, hits: int
     ) -> None:
-        raw = f"{kind}|{key_id}|{node}|{source_ip}|{user}"
-        alarm_id = f"alarm-{hashlib.sha256(raw.encode()).hexdigest()[:12]}"
+        def id_for(name: str) -> str:
+            raw = f"{kind}|{key_id}|{node}|{source_ip}|{name}"
+            return f"alarm-{hashlib.sha256(raw.encode()).hexdigest()[:12]}"
+
+        alarm_id = id_for(user)
+        if alarm_id not in self._stored.alarms:
+            same_source = [
+                a
+                for a in self._stored.alarms.values()
+                if (a.kind, a.decoy_node_id, a.seen_node_id, a.source_ip)
+                == (kind, self._stored.decoys[key_id], node, source_ip)
+            ]
+            if len(same_source) >= _MAX_NAMES:
+                user, alarm_id = "?", id_for("?")  # guessing names: one line for the rest
         now = utc_now()
         known = self._stored.alarms.get(alarm_id)
         if known is not None:
-            if hits:
-                self._stored.alarms[alarm_id] = known.model_copy(
-                    update={"last_at": now, "attempts": known.attempts + hits}
-                )
+            # A repeated copy counts as well: the screen shows an alarm again when it grows.
+            self._stored.alarms[alarm_id] = known.model_copy(
+                update={"last_at": now, "attempts": known.attempts + max(hits, 1)}
+            )
             return
         source = self._node_by_ip.get(ipaddress.ip_address(source_ip)) if source_ip else None
         self._stored.alarms[alarm_id] = DecoyAlarm(

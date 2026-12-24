@@ -357,8 +357,8 @@ class ActionService:
                 undoes_id=action_id,
             )
 
-    def restore(self) -> LabAction:
-        """Remove every prepared weakness and roll back every measure, wherever it was started."""
+    def restore(self, decoy_node_ids: Sequence[str] = ()) -> LabAction:
+        """Remove every weakness and decoy, roll back every measure, wherever it was started."""
         with self._lock:
             weaknesses = [s for w in WEAKNESSES.values() for s in _fresh(w.undo, stage=0)]
             rollbacks: list[Step] = []
@@ -369,6 +369,10 @@ class ActionService:
             ]
             for record in own:
                 rollbacks += _fresh(record.undo_steps, stage=1)
+            rollbacks += [
+                Step(node_id=node_id, tool="remediate", args=["remove-decoy"], stage=1)
+                for node_id in decoy_node_ids
+            ]
             for measure in self._catalog.measures:
                 if parse_measure_command(measure.command_template, measure.target_node) is None:
                     continue

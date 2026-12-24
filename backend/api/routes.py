@@ -247,7 +247,7 @@ def _run_action(state: AppState, body: ActionCreateRequest) -> LabAction:
     if body.kind == "measure":
         return state.actions.apply_measures(_measures_to_run(state, body))
     if body.kind == "restore":
-        return state.actions.restore()
+        return state.actions.restore(state.decoys.state().planted_node_ids)
     if len(body.target_ids) != 1:
         raise bad_request("Нужно указать одну цель действия", field="target_ids")
     if body.kind == "undo":
@@ -628,8 +628,8 @@ def build_api_router() -> APIRouter:
         ack = SnapshotService.ingest_agent_report(
             state.db, state.inventory, body, agent_id_header=x_agent_id
         )
-        state.decoys.observe(body)
         if ack.accepted:  # otherwise a newer report of this node is already stored
+            state.decoys.observe(body)
             state.notify_report()
             track_round_change(state, source=FactSource.AUTO)
             maybe_start_auto_check(state)
