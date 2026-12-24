@@ -779,7 +779,13 @@ def _user_pattern_matches(user: str, peer_ip: str | None, pattern: str) -> bool 
 
 
 def _sshd_refuses(account: LocalAccount, values: dict[str, list[str]], peer_ip: str | None) -> bool:
-    """True only when AllowUsers, DenyUsers, AllowGroups or DenyGroups surely refuse the login."""
+    """True only when the login is surely refused.
+
+    By AllowUsers, DenyUsers, AllowGroups or DenyGroups, or by PermitRootLogin for uid 0 under
+    another name (for `root` itself the setting is reported and the model applies it).
+    """
+    if _is_root_alias(account) and _root_login(values) == "no":
+        return True
 
     def items(key: str) -> list[str]:
         return [item for line in values.get(key, []) for item in line.split()]
@@ -810,6 +816,10 @@ ROOT_LOGIN_ORDER: tuple[str, ...] = ("no", "forced-commands-only", "prohibit-pas
 def _root_login(values: dict[str, list[str]]) -> str:
     raw = values.get("permitrootlogin", ["prohibit-password"])[0].lower()
     return "prohibit-password" if raw == "without-password" else raw
+
+
+def _is_root_alias(account: LocalAccount) -> bool:
+    return account.uid == 0 and account.user != "root"
 
 
 def _most_permissive_root(options: Iterable[str]) -> str:
@@ -934,8 +944,17 @@ def query_sshd(
 
     if state.running and not unproven:
         state.refused_users = {user for user, answers in refusals.items() if answers == {True}}
+        # sshd looks at uid 0, not at the name; people and the model look at the name `root`.
+        state.keys_only_users = {
+            account.user
+            for account in accounts
+            if _is_root_alias(account)
+            and account.user not in uncertain
+            and (variants := per_user.get(account.user))
+            and all(_root_login(values) != "yes" for values in variants)
+        }
         if any(_accepts_password(values) for values in results):
-            state.keys_only_users = {
+            state.keys_only_users |= {
                 user
                 for user, variants in per_user.items()
                 if user not in uncertain and not any(_accepts_password(v) for v in variants)

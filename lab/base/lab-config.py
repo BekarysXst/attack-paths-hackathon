@@ -14,6 +14,7 @@ import json
 import os
 import pwd
 import re
+import signal
 import subprocess
 import sys
 from collections.abc import Callable
@@ -186,6 +187,73 @@ def ssh_open_in(network: str) -> str:
         agent._get_local_ipv4_interfaces(), inventory_nets, mgmt
     )
     return "yes" if any(s["service"] == "ssh" and network in s["zones"] for s in services) else "no"
+
+
+def extra_daemons() -> list[tuple[int, tuple[str, ...]]]:
+    """Listeners started by hand with their own -f/-p/-o; the main sshd has no such options."""
+    found = []
+    for pid, title in agent._sshd_processes():
+        options = agent._daemon_options(title) if agent.SSHD_TITLE_RE.match(title) else ()
+        if options:
+            found.append((pid, options))
+    return found
+
+
+def stopped_state(tag: str) -> Path:
+    return STATE_DIR / f"stopped-sshd-{tag}.json"
+
+
+def stop_extra(tag: str) -> str:
+    """Stop extra daemons that still break a measure and remember how to start them again.
+
+    `tag` is a network name or `password`. Their own config files are not edited.
+    """
+    inventory = agent._load_inventory(INVENTORY_PATH)
+    nets, mgmt = agent._extract_networks(inventory)
+    local = agent._get_local_ipv4_interfaces()
+    services, _ = agent.collect_listening_services(local, nets, mgmt)
+    open_ports = {s["port"] for s in services if s["service"] == "ssh" and tag in s["zones"]}
+    state = stopped_state(tag)
+    saved = json.loads(state.read_text(encoding="utf-8")) if state.is_file() else []
+    stopped = 0
+    for pid, options in extra_daemons():
+        values = agent._effective_sshd(options)
+        if tag == "password":
+            # `Match` may allow a password to one account only: such a daemon is stopped too.
+            harmless = values is not None and not (
+                agent._accepts_password(values)
+                or agent._config_has_match(agent._config_path(options))
+            )
+        else:
+            harmless = values is not None and not open_ports & set(agent._daemon_ports(values))
+        if harmless:
+            continue
+        if list(options) not in saved:
+            saved.append(list(options))
+        # The record goes first: an interrupted run must stay reversible.
+        state.write_text(json.dumps(saved), encoding="utf-8")
+        os.kill(pid, signal.SIGTERM)
+        stopped += 1
+    return str(stopped)
+
+
+def start_extra(tag: str) -> str:
+    """Start again what `stop_extra` stopped, unless another active measure forbids it."""
+    state = stopped_state(tag)
+    if not state.is_file():
+        return "0"
+    running = [list(options) for _, options in extra_daemons()]
+    started = 0
+    for options in json.loads(state.read_text(encoding="utf-8")):
+        if options not in running:
+            subprocess.run(["/usr/sbin/sshd", *options], check=True, timeout=10)
+            started += 1
+    state.unlink()
+    for network in sorted(restricted_networks()):
+        stop_extra(network)
+    if PASSWORD_OFF_DROPIN.is_file():
+        stop_extra("password")
+    return str(started)
 
 
 def disable_password() -> None:
@@ -404,6 +472,10 @@ def dispatch(command: str, args: list[str]) -> str | None:
             apply_listen(set())
         case "ssh-open-in", 1:
             return ssh_open_in(args[0])
+        case "stop-extra", 1 if args[0] == "password" or args[0] in application_networks():
+            return stop_extra(args[0])
+        case "start-extra", 1 if args[0] == "password" or args[0] in application_networks():
+            return start_extra(args[0])
         case "disable-password", 0:
             disable_password()
         case "enable-password", 0:

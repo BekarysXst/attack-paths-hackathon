@@ -480,6 +480,23 @@ def test_password_off_for_everyone_is_not_an_account_lock(
     assert agent.query_sshd([_account(tmp_path)], []).keys_only_users == set()
 
 
+@pytest.mark.parametrize(
+    ("setting", "refused", "keys_only"),
+    [("no", True, True), ("without-password", False, True), ("yes", False, False)],
+)
+def test_root_login_setting_covers_uid_0_under_another_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, setting: str, refused: bool, keys_only: bool
+) -> None:
+    out = _sshd_t(permitrootlogin=setting, passwordauthentication="yes")
+    _patch_sshd(monkeypatch, lambda _argv: (0, out), [LISTENER])
+    monkeypatch.setattr(agent, "_reload_pending", lambda *_a, **_k: False)
+    names = [("root", 0), ("toor", 0), ("ops", 1000)]
+    accounts = [_account(tmp_path / name, name, uid) for name, uid in names]
+    state = agent.query_sshd(accounts, [])
+    assert state.refused_users == ({"toor"} if refused else set())
+    assert state.keys_only_users == ({"toor"} if keys_only else set())
+
+
 def test_match_local_port_does_not_blind_the_node(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

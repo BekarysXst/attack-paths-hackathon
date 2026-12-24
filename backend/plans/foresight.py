@@ -46,6 +46,7 @@ from backend.plans.effects import apply_measures_to_facts, broken_operations
 DEFAULT_USER = "ops"
 NEW_SERVICE_PORT = 9000
 PATHS_SHOWN = 5
+_ALL_PATHS = 1_000_000
 _EVERYWHERE = ("0.0.0.0", "*", "::")
 
 
@@ -448,6 +449,7 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
 def _evaluate(
     inventory: InventoryConfig, weights: WeightsConfig, snapshot: Snapshot, facts: Sequence[Fact]
 ) -> ModelEvaluationResult:
+    """Every path, not the shortened list of a report: the new one may be at its very end."""
     return evaluate_model(
         inventory=inventory,
         weights=weights,
@@ -455,6 +457,7 @@ def _evaluate(
         goal_id=snapshot.goal_id,
         completeness=snapshot.completeness,
         mgmt_isolation_ok=snapshot.mgmt_isolation_ok,
+        max_paths=_ALL_PATHS,
     )
 
 
@@ -466,8 +469,8 @@ class _Trial:
     ) -> None:
         self._args = (inventory, weights, snapshot)
         self.base = _evaluate(*self._args, snapshot.facts)
-        self._known = {p.id for p in self.base.confirmed_paths}
-        self._known_conditional = {p.id for p in self.base.conditional_paths}
+        self._known = set(self.base.confirmed_path_ids)
+        self._known_conditional = set(self.base.conditional_path_ids)
         self._moves = self._moves_of(snapshot.facts)
 
     def _moves_of(self, facts: Sequence[Fact]) -> tuple[frozenset[str], frozenset[object]]:
@@ -524,7 +527,7 @@ def foresee(
     """Try every single change and tell which ones open a new path to the goal."""
     trial = _Trial(inventory, weights, snapshot)
     base = trial.base
-    known = {p.id for p in base.confirmed_paths}
+    known = base.confirmed_path_ids
     # A missing node hides facts: then "nothing new" is not an answer, only "opens" is.
     reliable = (
         snapshot.completeness == SnapshotCompleteness.COMPLETE
