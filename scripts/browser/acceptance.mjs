@@ -37,7 +37,7 @@ const headline = () => page.evaluate("document.querySelector('h1')?.innerText ??
 
 // Команды в карточках плана нужны и тем, кто выполняет их в терминале.
 const planCommands = () => page.evaluate(`[...document.querySelectorAll('.measures > li')].map((li) =>
-  [...li.querySelectorAll('code')].map((c) => c.innerText.trim()).find((t) => t.startsWith('docker exec')))`);
+  [...li.querySelectorAll('code')].map((c) => c.textContent.trim()).find((t) => t.startsWith('docker exec')))`);
 const SAFE = /^docker exec lab-[a-z]+ \/usr\/local\/bin\/lab-remediate\.sh [A-Za-z0-9:+/ _-]+$/;
 const weaknessButton = (name, label) => page.click(label, `[data-weakness="${name}"] button`);
 
@@ -113,6 +113,7 @@ try {
     await tab('План');
     await seen('Почему меньше 2 правок не хватит');
     commands = await planCommands();
+    if (commands.includes(null) || commands.includes(undefined)) throw new Error('у правки нет команды');
     await shot('02-plan');
     if (commands.length !== 2) throw new Error(`команд ${commands.length}`);
     const odd = commands.find((command) => !SAFE.test(command));
@@ -235,7 +236,12 @@ try {
     await page.click('Вернуть', 'dialog .btn-primary');
     await tab('Пути');
     await seen('До базы ведут 4 пути', 60_000);
-    const { items } = await api('GET', '/actions');
+    let items;
+    for (let i = 0; i < 40; i += 1) {
+      ({ items } = await api('GET', '/actions'));
+      if (items[0].status !== 'running') break;
+      await sleep(500);
+    }
     if (items[0].kind !== 'restore' || items[0].status !== 'done') throw new Error(items[0].message ?? items[0].status);
   });
 
