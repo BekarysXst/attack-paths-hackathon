@@ -74,6 +74,8 @@ class ApiSettings:
     operator_code: str | None = field(default=None, repr=False)
     cors_origins: tuple[str, ...] = ()
     ui_actions: bool = False
+    # The owner of the lab chose to work without a code; a forgotten code is not the same thing.
+    operator_open: bool = False
     settle_sec: float = 0.0
     trusted_proxies: tuple[str, ...] = ("frontend",)
 
@@ -86,6 +88,7 @@ class ApiSettings:
         max_body = _env_number(src, "MAX_BODY_BYTES")
         max_report = _env_number(src, "MAX_REPORT_BYTES")
         settle = _env_number(src, "SETTLE_SEC")
+        is_open = _env_bool(src, "OPERATOR_OPEN", False)
         origins = tuple(o.strip() for o in src.get("CORS_ORIGINS", "").split(",") if o.strip())
         proxies = tuple(
             p.strip() for p in src.get("TRUSTED_PROXIES", "frontend").split(",") if p.strip()
@@ -99,11 +102,8 @@ class ApiSettings:
             max_report_bytes=1024 * 1024 if max_report is None else max(1024, int(max_report)),
             agent_tokens=_parse_agent_tokens(src.get("AGENT_TOKENS", "")),
             # OPERATOR_OPEN lets anyone who can open the page act as the operator (a live demo).
-            operator_code=(
-                None
-                if _env_bool(src, "OPERATOR_OPEN", False)
-                else src.get("OPERATOR_CODE", "").strip() or None
-            ),
+            operator_code=None if is_open else src.get("OPERATOR_CODE", "").strip() or None,
+            operator_open=is_open,
             cors_origins=origins,
             ui_actions=_env_bool(src, "UI_ACTIONS", False),
             settle_sec=12.0 if settle is None else settle,

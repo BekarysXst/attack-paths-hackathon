@@ -61,13 +61,14 @@ class AppState:
         self.decoys = DecoyWatch(self.db, self.inventory)
         self.gate = OperatorGate(self.settings.operator_code)
         self.proxies = ProxyTrust(self.settings.trusted_proxies)
-        # Commands from the screen need both locks: the operator code and the node tokens.
+        # Commands from the screen need node tokens and an operator code. OPERATOR_OPEN lifts the
+        # code on purpose; a code that was simply forgotten keeps the commands off.
         self.actions = ActionService(
             self.db,
             self.inventory,
             self.catalog,
             enabled=self.settings.ui_actions
-            and self.gate.required
+            and (self.gate.required or self.settings.operator_open)
             and self.settings.agent_tokens is not None,
         )
 

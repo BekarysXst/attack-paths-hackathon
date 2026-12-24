@@ -1,7 +1,7 @@
 # ARCH.md — Архитектура и принятые решения
 
 > **Основание:** [`SPEC.md`](SPEC.md) (Версия 1.2 от 24.12.2026)  
-> **Статус:** v1.2. Карта работ и договорённости о данных: [`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md)
+> **Статус:** v1.2. Требования: [`SPEC.md`](SPEC.md)
 
 ---
 
@@ -89,6 +89,20 @@ attack-paths/
 - переход не относится к пяти видам условий: права на файлы, SUID, cron, доступ к Docker, ошибки в коде.
 
 **Предел расчёта.** Поиск ограничен по числу операций. Если предел исчерпан, система пишет, что расчёт не завершён или минимальность не подтверждена, и зелёный итог не показывает.
+
+### Данные, на которых считает модель
+
+**Атрибуты автоматических фактов**:
+
+| Факт | Атрибуты |
+|---|---|
+| `open_port` | `port`, `service`, `bind_address`, `zones`; для SSH ещё `password_authentication`, `permit_root_login`, `pubkey_authentication` (`None` — неизвестно), `sshd_running` |
+| `ssh_key_trust` | `target_user`, `target_is_admin`, `key_id`, `key_comment`, `from_restrictions` (порядок и `!` сохраняются), `source_path` |
+| `ssh_key_identity` | `user`, `key_id`, `key_comment`, `requires_admin`, `origin` |
+| `local_account` | `user`, `is_admin`, `login_shell`, `pwd_login` (`enabled`/`locked`/`unknown`), `expected` (есть ли в `expected_accounts` узла) |
+| `network_reachability` | `network`, `target_node`, `port`, `service`, `reachable` |
+
+**Ручной `password_reuse`**: `group_id`, `nodes`, `target_service`, `target_access_level`, необязательный `target_user`. Если `target_user` указан, модель требует, чтобы агент видел эту учётную запись на узле входа.
 
 ---
 

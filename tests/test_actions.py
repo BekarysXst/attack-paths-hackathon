@@ -142,6 +142,25 @@ def test_actions_stay_off_without_every_protection(tmp_path: Path, off: JsonDict
         assert _start(client, "restore").status_code == 403
 
 
+def test_the_open_role_keeps_the_buttons(tmp_path: Path) -> None:
+    settings = ApiSettings.from_env(
+        {
+            "OPERATOR_OPEN": "true",
+            "OPERATOR_CODE": CODE,
+            "UI_ACTIONS": "true",
+            "AGENT_TOKENS": ",".join(f"{node}={token}" for node, token in TOKENS.items()),
+            "REPORT_WAIT_SEC": "0",
+        }
+    )
+    app = create_app(db_path=tmp_path / "a.sqlite3", ops_runner=MockOpsRunner(), settings=settings)
+    with TestClient(app) as client:
+        assert client.get("/api/v1/actions").json()["enabled"] is True
+        body = {"kind": "weakness", "target_ids": ["trust-key"]}
+        assert client.post("/api/v1/actions", json=body).status_code == 403
+        opened = client.post("/api/v1/actions", json=body, headers={"X-Role": "operator"})
+        assert opened.status_code in (200, 201, 202), opened.text
+
+
 def test_a_command_cannot_be_sent_from_the_browser(lab: tuple[TestClient, AppState]) -> None:
     client, _ = lab
     for extra in ({"command": "id"}, {"args": ["id"]}, {"node_id": "db"}):

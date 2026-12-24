@@ -103,6 +103,7 @@ try {
     await shot('01-paths');
   });
   await step('Вход оператора', async () => {
+    if (!(await api('GET', '/actions')).enabled) throw new Error('команды с экрана выключены: кнопок не будет');
     if (!(await api('GET', '/lab')).operator_code_required) {
       await page.waitFor("[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Оператор' && b.getAttribute('aria-pressed') === 'true')", { what: 'роль оператора без кода' });
       return 'роль открыта без кода (OPERATOR_OPEN)';
