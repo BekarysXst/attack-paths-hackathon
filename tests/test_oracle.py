@@ -1157,8 +1157,7 @@ def test_credential_for_unreadable_sshd_is_conditional() -> None:
     assert found_sets(evaluate(stand)) == (sure, maybe)
 
 
-@pytest.mark.xfail(strict=True, reason="edges.build_attack_graph keeps one owner of a credential")
-def test_defect_one_credential_on_two_nodes_can_be_closed() -> None:
+def test_one_credential_on_two_nodes_can_be_closed() -> None:
     """Both copies can be deleted, yet the product says that no admissible plan exists."""
     stand = lab()
     stand.trusts, stand.groups, stand.sims = [Trust("dev", "ops", key_of("ws"))], [], []

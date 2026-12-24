@@ -520,7 +520,8 @@ def _stored_credential_edges(index: FactsIndex) -> tuple[list[Edge], dict[Token,
                         token=token,
                         network=ch.network,
                         port=ch.port,
-                        premises=(premise, *unknown, *ch.premises),
+                        # Where the credential was taken is the holder's fact, not this move's.
+                        premises=(*unknown, *ch.premises),
                         title=(
                             f"доступ {from_id} → {to_id}:{ch.port} по сохранённым учётным "
                             f"данным ({cred})"
