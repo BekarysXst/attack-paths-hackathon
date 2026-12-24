@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import Field, IPvAnyAddress, model_validator
+from pydantic import Field, IPvAnyAddress, field_validator, model_validator
 
 from backend.contracts.common import (
     CONTRACT_SCHEMA_VERSION,
@@ -129,6 +129,15 @@ class AgentNodeReport(StrictModel):
     rejected_keys: list[RejectedKeyReport] = Field(default_factory=list, max_length=50)
     mgmt_isolation_ok: bool = True
     mgmt_isolation_notes: str | None = Field(default=None, max_length=256)
+
+    @field_validator("reported_at")
+    @classmethod
+    def _validate_date(cls, value: datetime) -> datetime:
+        try:
+            value.astimezone(UTC)
+        except (OverflowError, OSError) as exc:
+            raise ValueError("Дата вне допустимых пределов") from exc
+        return value
 
     @model_validator(mode="after")
     def _validate_no_secrets(self) -> AgentNodeReport:

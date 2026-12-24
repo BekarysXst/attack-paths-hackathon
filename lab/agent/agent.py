@@ -196,6 +196,7 @@ class SshdState:
     pubkey_authentication: bool | None = None
     key_patterns: dict[str, list[str]] = field(default_factory=dict)
     refused_users: set[str] = field(default_factory=set)
+    strict_modes: bool = False  # True only when every daemon certainly checks file owners
     config_files: list[str] = field(default_factory=lambda: [SSHD_CONFIG_PATH])
 
 
@@ -894,6 +895,9 @@ def query_sshd(
 
     if state.running and not _reload_pending(state.config_files, pid_files, strict=True):
         state.refused_users = {user for user, answers in refusals.items() if answers == {True}}
+        state.strict_modes = not failed and all(
+            _flag(values, "strictmodes", "no") for values in results
+        )
     passwords = {_accepts_password(values) for values in results}
     pubkeys = {_flag(values, "pubkeyauthentication", "yes") for values in results}
     root_values = per_user.get("root") or results
@@ -1120,10 +1124,30 @@ def authorized_keys_paths(account: LocalAccount, patterns: Sequence[str]) -> lis
     return paths
 
 
+def _sshd_ignores_file(path: Path, account: LocalAccount) -> bool:
+    """True when StrictModes makes sshd skip the file: a foreign owner or writable by everyone.
+
+    Checked like sshd does: the real file and its directories up to the home (or the root).
+    Debian allows some group-writable files, so the group bit alone never hides a key.
+    """
+    try:
+        real, home = path.resolve(strict=True), Path(account.home).resolve()
+        for item in (real, *real.parents):
+            info = item.stat()
+            if info.st_uid not in (0, account.uid) or info.st_mode & 0o002:
+                return True
+            if item == home:
+                break
+    except (OSError, RuntimeError):
+        return False
+    return False
+
+
 def collect_authorized_keys(
     accounts: Sequence[LocalAccount],
     key_patterns: dict[str, list[str]],
     refused_users: Iterable[str] = (),
+    strict_modes: bool = False,
 ) -> list[dict[str, Any]]:
     """Collect public keys that open a login account; a repeated line is one entry."""
     entries: list[dict[str, Any]] = []
@@ -1142,6 +1166,13 @@ def collect_authorized_keys(
                 content = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
+            if strict_modes and _sshd_ignores_file(path, account):
+                _log_once(
+                    f"modes:{raw_path}",
+                    f"sshd ignores {_shown(path)}: foreign owner or writable by everyone",
+                )
+                continue
+            _log_once(f"modes:{raw_path}", "")
             for line in content.splitlines():
                 parsed = _parse_pubkey_line(line)
                 if parsed is None or _is_certificate_authority(line) or _is_expired(line, now):
@@ -1700,7 +1731,10 @@ class NodeCollector:
             "listening_services": listening_services,
             "sshd_config": sshd_report(self.sshd, raw_listeners),
             "authorized_keys": collect_authorized_keys(
-                accounts, self.sshd.key_patterns, self.sshd.refused_users
+                accounts,
+                self.sshd.key_patterns,
+                self.sshd.refused_users,
+                self.sshd.strict_modes,
             ),
             "public_key_identities": collect_public_key_identities(self.lab_keys_dir, accounts),
             "local_accounts": collect_local_accounts(accounts, self.sshd.refused_users),

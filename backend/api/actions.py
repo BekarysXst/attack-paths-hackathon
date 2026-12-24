@@ -36,6 +36,7 @@ from backend.contracts import (
 from backend.snapshots import Database
 
 STAGE_TIMEOUT = timedelta(seconds=30)
+START_MARGIN_SEC = 5.0  # a command started later than this could end after the timeout
 JOURNAL_SIZE = 20
 
 _REMEDIATE_COMMAND = re.compile(
@@ -391,7 +392,11 @@ class ActionService:
             for step in mine:
                 step.status = "sent"
             self._save(record)
-            return [AgentTask(id=s.id, tool=s.tool, args=s.args) for s in mine]
+            left = (record.stage_started_at + STAGE_TIMEOUT - utc_now()).total_seconds()
+            expires = round(max(0.0, left - START_MARGIN_SEC), 1)
+            return [
+                AgentTask(id=s.id, tool=s.tool, args=s.args, expires_in_sec=expires) for s in mine
+            ]
 
     def accept_result(self, result: AgentTaskResult) -> bool:
         """Record what a node answered; a late or foreign answer is ignored."""

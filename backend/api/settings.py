@@ -69,10 +69,12 @@ class ApiSettings:
     report_wait_sec: float | None = None
     agent_reports_keep: int = 60
     max_body_bytes: int = 256 * 1024
+    max_report_bytes: int = 1024 * 1024
     agent_tokens: Mapping[str, str] | None = field(default=None, repr=False)
     operator_code: str | None = field(default=None, repr=False)
     cors_origins: tuple[str, ...] = ()
     ui_actions: bool = False
+    trusted_proxies: tuple[str, ...] = ("frontend",)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> ApiSettings:
@@ -81,17 +83,23 @@ class ApiSettings:
         ops_watch = _env_number(src, "OPS_WATCH_SEC")
         keep = _env_number(src, "AGENT_REPORTS_KEEP")
         max_body = _env_number(src, "MAX_BODY_BYTES")
+        max_report = _env_number(src, "MAX_REPORT_BYTES")
         origins = tuple(o.strip() for o in src.get("CORS_ORIGINS", "").split(",") if o.strip())
+        proxies = tuple(
+            p.strip() for p in src.get("TRUSTED_PROXIES", "frontend").split(",") if p.strip()
+        )
         return cls(
             auto_check=_env_bool(src, "AUTO_CHECK", True),
             ops_watch_sec=30.0 if ops_watch is None else ops_watch,
             report_wait_sec=_env_number(src, "REPORT_WAIT_SEC"),
             agent_reports_keep=60 if keep is None else max(2, int(keep)),
             max_body_bytes=256 * 1024 if max_body is None else max(1024, int(max_body)),
+            max_report_bytes=1024 * 1024 if max_report is None else max(1024, int(max_report)),
             agent_tokens=_parse_agent_tokens(src.get("AGENT_TOKENS", "")),
             operator_code=src.get("OPERATOR_CODE", "").strip() or None,
             cors_origins=origins,
             ui_actions=_env_bool(src, "UI_ACTIONS", False),
+            trusted_proxies=proxies,
         )
 
 

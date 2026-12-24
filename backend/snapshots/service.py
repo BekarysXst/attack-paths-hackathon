@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
 
@@ -38,6 +39,8 @@ _MAX_CLOCK_LEAD = timedelta(seconds=2)
 _MAX_REPORT_LAG = timedelta(seconds=8)
 _UNTRUSTED_CLOCK_MIN_DELAY = timedelta(seconds=5)
 _MAX_PROBE_TARGETS = 64
+# After this long a report is accepted whatever its date, so a clock set back cannot mute a node.
+_LATE_REPORT_WINDOW = timedelta(seconds=15)
 
 
 def nodes_with_fresh_reports(
@@ -68,6 +71,18 @@ def nodes_with_fresh_reports(
             fresh.add(head.node_id)
         seen.add(head.node_id)
     return fresh
+
+
+def _is_late(
+    previous: AgentReportHead | None, reported_at: datetime, received_at: datetime
+) -> bool:
+    """True for a report collected before the one we already have, delivered after it."""
+    return (
+        previous is not None
+        and ensure_utc(reported_at) < previous.reported_at
+        and previous.reported_at - previous.received_at <= _MAX_CLOCK_LEAD
+        and received_at - previous.received_at <= _LATE_REPORT_WINDOW
+    )
 
 
 def observe_coverage(
@@ -121,7 +136,11 @@ def build_probe_targets(
     latest_reports: dict[str, StoredAgentReport],
     node_id: str,
 ) -> list[ProbeTarget]:
-    """Listening ports of other nodes in application networks shared with `node_id`."""
+    """Listening ports of other nodes in application networks shared with `node_id`.
+
+    SSH and the ports of working services go first and every neighbour has its own share of the
+    limit, so a node with hundreds of open ports does not push out the SSH port of another one.
+    """
     node_map = inventory.node_map()
     model_nets = {net.id for net in inventory.networks if net.included_in_model}
     own_nets = set(node_map[node_id].app_networks) & model_nets
@@ -136,10 +155,22 @@ def build_probe_targets(
                 targets.setdefault(
                     (peer_id, int(fact.attributes["port"])), str(fact.attributes["service"])
                 )
-    return [
-        ProbeTarget(node_id=peer, port=port, service=service)
-        for (peer, port), service in sorted(targets.items())
-    ][:_MAX_PROBE_TARGETS]
+    needed = {(f.to_node, f.port) for op in inventory.working_operations for f in op.required_flows}
+
+    def order(target: tuple[tuple[str, int], str]) -> tuple[int, str, int]:
+        (peer, port), service = target
+        rank = 0 if service == "ssh" else 1 if (peer, port) in needed else 2
+        return rank, peer, port
+
+    share = _MAX_PROBE_TARGETS // max(1, len({peer for peer, _ in targets}))
+    taken: Counter[str] = Counter()
+    first: list[ProbeTarget] = []
+    rest: list[ProbeTarget] = []
+    for (peer, port), service in sorted(targets.items(), key=order):
+        taken[peer] += 1
+        chosen = first if taken[peer] <= share else rest
+        chosen.append(ProbeTarget(node_id=peer, port=port, service=service))
+    return (first + rest)[:_MAX_PROBE_TARGETS]
 
 
 def _drop_unknown_places(report: AgentNodeReport, inventory: InventoryConfig) -> AgentNodeReport:
@@ -189,12 +220,16 @@ class SnapshotService:
 
         received_at = ensure_utc(now) if now is not None else utc_now()
         known_report = _drop_unknown_places(report, inventory)
-        stored = db.save_agent_report(known_report, received_at=received_at)
-        facts = _agent_report_to_facts(known_report, fresh=True)
+        with db.transaction():
+            previous = db.get_latest_report_heads().get(report.node_id)
+            accepted = not _is_late(previous, report.reported_at, received_at)
+            if accepted:
+                db.save_agent_report(known_report, received_at=received_at)
+        facts = _agent_report_to_facts(known_report, fresh=True) if accepted else []
         return AgentReportAckResponse(
-            accepted=True,
+            accepted=accepted,
             node_id=report.node_id,
-            received_at=stored.received_at,
+            received_at=received_at,
             facts_recorded=len(facts),
             probe_targets=build_probe_targets(
                 inventory, db.get_latest_agent_reports(), report.node_id

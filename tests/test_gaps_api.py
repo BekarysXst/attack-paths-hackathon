@@ -22,6 +22,7 @@ from test_api import OPERATOR_HEADERS, MockOpsRunner
 from test_audit_api import (
     QUIET,
     JsonDict,
+    _age_reports,
     _app_report,
     _clean_baseline,
     _lab,
@@ -33,7 +34,7 @@ from test_audit_api import (
 
 from backend.api import create_app
 from backend.api.rounds import Moment, mark_shown
-from backend.contracts import InventoryConfig
+from backend.contracts import InventoryConfig, utc_now
 
 __all__ = ["inv"]  # fixture
 
@@ -70,56 +71,90 @@ def _quiet_client(tmp_path: Path, settings: Any = QUIET) -> TestClient:
 # --------------------------------------------------------------- operator code
 
 
+def _code(client: TestClient, code: str, address: str | None = None) -> Any:
+    headers = {**OPERATOR_HEADERS, "X-Operator-Code": code}
+    if address is not None:
+        headers["X-Real-IP"] = address
+    return client.post("/api/v1/checks", json={}, headers=headers)
+
+
 def test_guessing_does_not_lock_out_the_operator(tmp_path: Path) -> None:
-    # ПАДАЕТ: лимит проверяется раньше кода. Пять неверных кодов с того же видимого адреса
-    # (один ноутбук или общий шлюз Docker) отключают верный код на минуту.
+    """One visible address for everybody: a guesser must not stop the operator's browser."""
     with _lab(tmp_path, replace(QUIET, operator_code=CODE)) as (client, _):
+        first = _code(client, CODE)
+        assert first.status_code == 200
+        cookie = first.headers["set-cookie"].lower()
+        assert "httponly" in cookie and "samesite=strict" in cookie and CODE not in cookie
+        guesser = TestClient(client.app)
+        assert [_code(guesser, f"wrong-{n}").status_code for n in range(7)] == [403] * 5 + [429] * 2
+        assert _code(client, CODE).status_code == 200
+        lab = client.get("/api/v1/lab", headers={**OPERATOR_HEADERS, "X-Operator-Code": CODE})
+        assert lab.json()["current_role"] == "operator"
 
-        def post(code: str) -> int:
-            headers = {**OPERATOR_HEADERS, "X-Operator-Code": code, "X-Real-IP": "172.28.0.1"}
-            return client.post("/api/v1/checks", json={}, headers=headers).status_code
 
-        assert post(CODE) == 200
-        for number in range(6):
-            post(f"wrong-{number}")
-        assert post(CODE) == 200
+def test_limit_still_holds_against_guessing(tmp_path: Path) -> None:
+    with _lab(tmp_path, replace(QUIET, operator_code=CODE)) as (client, _):
+        assert _code(client, CODE).status_code == 200
+        guesser = TestClient(client.app)
+        guesser.cookies.set("operator_session", "invented")
+        for number in range(5):
+            _code(guesser, f"wrong-{number}")
+        refused = _code(guesser, CODE)
+        assert refused.status_code == 429, "the refusal must not tell which code is right"
+        wait = int(refused.headers["Retry-After"])
+        assert 0 < wait <= 60 and f"через {wait} с" in refused.json()["message"]
+        assert _code(client, "wrong-again").status_code == 429, "a session does not replace a code"
 
 
 def test_invented_addresses_do_not_lock_out_everyone(tmp_path: Path) -> None:
-    # ПАДАЕТ: при прямом обращении к backend (порт 8000 виден из mgmt) X-Real-IP задаёт сам
-    # клиент. 50 выдуманных адресов исчерпывают общий лимит, и отказ получают все.
+    """X-Real-IP is believed only when our own proxy sends it."""
     with _lab(tmp_path, replace(QUIET, operator_code=CODE)) as (client, _):
-
-        def post(code: str, address: str) -> int:
-            headers = {**OPERATOR_HEADERS, "X-Operator-Code": code, "X-Real-IP": address}
-            return client.post("/api/v1/checks", json={}, headers=headers).status_code
-
+        direct = TestClient(client.app, client=("10.9.0.9", 40000))
         for number in range(55):
-            post(f"wrong-{number}", f"198.51.100.{number}")
-        assert post(CODE, "192.0.2.10") == 200
+            _code(direct, f"wrong-{number}", f"198.51.100.{number}")
+        proxy = TestClient(client.app, client=("frontend", 40000))
+        assert _code(proxy, CODE, "192.0.2.10").status_code == 200
+
+
+def test_proxy_separates_its_clients(tmp_path: Path) -> None:
+    with _lab(tmp_path, replace(QUIET, operator_code=CODE)) as (client, _):
+        proxy = TestClient(client.app, client=("frontend", 40000))
+        for number in range(6):
+            _code(proxy, f"wrong-{number}", "192.0.2.66")
+        assert _code(proxy, CODE, "192.0.2.66").status_code == 429
+        assert _code(proxy, CODE, "192.0.2.10").status_code == 200
 
 
 # --------------------------------------------------------------- reports
 
 
 def test_late_report_does_not_replace_a_newer_one(tmp_path: Path, inv: InventoryConfig) -> None:
-    # ПАДАЕТ: «последний» отчёт выбирается по времени приёма. Старый отчёт, дошедший позже,
-    # скрывает новую слабость до следующего отчёта узла (до 10 с).
     with _lab(tmp_path) as (client, _):
         old = _app_report(inv, open_ssh=False)
         time.sleep(0.01)
         new = _app_report(inv, open_ssh=True)
-        for payload in (new, old):
-            assert client.post(REPORTS, json=payload).status_code == 200
+        acks = [client.post(REPORTS, json=payload).json() for payload in (new, old, new)]
+        assert [a["accepted"] for a in acks] == [True, False, True], "the same report may repeat"
         items = client.get("/api/v1/facts?node_id=app").json()["items"]
         assert any(f["fact_type"] == "ssh_key_trust" for f in items)
+
+
+@pytest.mark.parametrize("case", ["clock was ahead", "clock was set back"])
+def test_wrong_clock_does_not_mute_a_node(tmp_path: Path, inv: InventoryConfig, case: str) -> None:
+    with _lab(tmp_path) as (client, state):
+        ahead = timedelta(hours=1) if case == "clock was ahead" else timedelta()
+        first = _app_report(inv, open_ssh=False, ts=utc_now() + ahead)
+        assert client.post(REPORTS, json=first).json()["accepted"] is True
+        if case == "clock was set back":
+            _age_reports(state, "app", 16)
+        later = _app_report(inv, open_ssh=True, ts=utc_now() - timedelta(minutes=5))
+        assert client.post(REPORTS, json=later).json()["accepted"] is True
 
 
 @pytest.mark.parametrize("moment", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"])
 def test_extreme_dates_are_refused_cleanly(
     tmp_path: Path, inv: InventoryConfig, moment: str
 ) -> None:
-    # ПАДАЕТ: перевод в UTC даёт OverflowError, клиент получает 500 вместо 422.
     with _quiet_client(tmp_path) as client:
         report = client.post(REPORTS, json={**_node_report(inv, "ws"), "reported_at": moment})
         fact = client.post(
@@ -129,8 +164,6 @@ def test_extreme_dates_are_refused_cleanly(
 
 
 def test_many_ports_do_not_crowd_out_a_neighbour(tmp_path: Path, inv: InventoryConfig) -> None:
-    # ПАДАЕТ: из 64 целей проверки все занимает app, SSH на bak:2222 никто не проверяет,
-    # путь остаётся предположительным.
     def service(port: int, name: str) -> JsonDict:
         zones = ["user", "core"]
         return {"port": port, "service": name, "bind_address": "0.0.0.0", "zones": zones}
@@ -141,21 +174,38 @@ def test_many_ports_do_not_crowd_out_a_neighbour(tmp_path: Path, inv: InventoryC
         moved = [service(2222, "ssh")]
         client.post(REPORTS, json={**_node_report(inv, "bak"), "listening_services": moved})
         targets = client.post(REPORTS, json=_node_report(inv, "ws")).json()["probe_targets"]
-        assert ("bak", 2222) in {(t["node_id"], t["port"]) for t in targets}
+        assert len(targets) == 64
+        assert (targets[0]["node_id"], targets[0]["port"]) == ("bak", 2222), "SSH goes first"
 
 
-def test_oversized_report_leaves_a_visible_reason(tmp_path: Path, inv: InventoryConfig) -> None:
-    """The refusal itself is clean; the node then looks silent (see the agent size test)."""
-    keys = [
+def _many_keys(count: int) -> list[JsonDict]:
+    return [
         {
             "target_user": "ops",
             "key_id": f"SHA256:{base64.b64encode(os.urandom(32)).decode()[:43]}",
             "key_comment": f"user{i}@corp",
         }
-        for i in range(3000)
+        for i in range(count)
     ]
+
+
+def test_thousands_of_keys_are_accepted(tmp_path: Path, inv: InventoryConfig) -> None:
     with _lab(tmp_path) as (client, _):
-        resp = client.post(REPORTS, json={**_node_report(inv, "app"), "authorized_keys": keys})
+        payload = {**_node_report(inv, "app"), "authorized_keys": _many_keys(4000)}
+        started = time.monotonic()
+        ack = client.post(REPORTS, json=payload)
+        assert ack.status_code == 200, ack.text
+        assert ack.json()["facts_recorded"] > 4000
+        assert time.monotonic() - started < 3
+        fact = {**FACT, "rationale": "x" * 300_000}
+        refused = client.post("/api/v1/facts", json=fact, headers=OPERATOR_HEADERS)
+        assert refused.status_code == 413, "only reports may be long"
+
+
+def test_oversized_report_is_refused_cleanly(tmp_path: Path, inv: InventoryConfig) -> None:
+    with _lab(tmp_path) as (client, _):
+        payload = {**_node_report(inv, "app"), "authorized_keys": _many_keys(10_000)}
+        resp = client.post(REPORTS, json=payload)
         assert (resp.status_code, resp.json()["error_code"]) == (413, "payload_too_large")
 
 
@@ -246,6 +296,16 @@ def test_double_clicks_start_one_action(tmp_path: Path) -> None:
         assert sorted(codes) == [200] + [409] * 4
         assert _answer(client, "app", _tasks(client, "app")[0])
         assert _start(client, "undo", _latest(client)["id"]).status_code == 409, "undo of an undo"
+
+
+def test_a_command_tells_when_it_is_too_late_to_start(tmp_path: Path) -> None:
+    """The screen reports a silent node after 30 s; the node must not run the command later."""
+    with _lab(tmp_path, ON) as (client, state):
+        assert _start(client, "weakness", "trust-key").status_code == 200
+        record = next(iter(state.actions._all().values()))
+        record.stage_started_at -= timedelta(seconds=20)
+        (task,) = _tasks(client, "bak")
+        assert 0 < task["expires_in_sec"] <= 5
 
 
 def test_action_continues_after_a_restart(tmp_path: Path) -> None:
