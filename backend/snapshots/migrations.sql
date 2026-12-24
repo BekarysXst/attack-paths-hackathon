@@ -173,3 +173,10 @@ CREATE TABLE IF NOT EXISTS lab_actions (
     created_at TEXT NOT NULL,
     payload_json TEXT NOT NULL
 );
+
+-- @version: 4
+-- Decoy keys and attempts to use them: one row, fingerprints only.
+CREATE TABLE IF NOT EXISTS decoys (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    payload_json TEXT NOT NULL
+);

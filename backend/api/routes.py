@@ -240,6 +240,7 @@ def build_api_router() -> APIRouter:
             active_round_id=active_round.id if active_round else None,
             operator_code_required=state.gate.required,
             live=state.live.live_state(utc_now(), latest_id),
+            decoys=state.decoys.state(),
         )
 
     @router.post("/checks", response_model=CheckRun)
@@ -512,6 +513,8 @@ def build_api_router() -> APIRouter:
             raise bad_request("Нужно указать одну цель действия", field="target_ids")
         if body.kind == "undo":
             return state.actions.undo(body.target_ids[0])
+        if body.kind == "decoy":
+            return state.actions.plant_decoy(body.target_ids[0])
         return state.actions.apply_weakness(body.target_ids[0])
 
     @router.get("/agent/tasks", response_model=AgentTasksResponse)
@@ -561,6 +564,7 @@ def build_api_router() -> APIRouter:
         ack = SnapshotService.ingest_agent_report(
             state.db, state.inventory, body, agent_id_header=x_agent_id
         )
+        state.decoys.observe(body)
         state.notify_report()
         track_round_change(state, source=FactSource.AUTO)
         maybe_start_auto_check(state)

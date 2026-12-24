@@ -131,6 +131,7 @@
             "enum": [
               "measure",
               "weakness",
+              "decoy",
               "undo",
               "restore"
             ],
@@ -267,6 +268,14 @@
               "$ref": "#/components/schemas/PublicKeyIdentityReport"
             },
             "title": "Public Key Identities",
+            "type": "array"
+          },
+          "rejected_keys": {
+            "items": {
+              "$ref": "#/components/schemas/RejectedKeyReport"
+            },
+            "maxItems": 50,
+            "title": "Rejected Keys",
             "type": "array"
           },
           "reported_at": {
@@ -1117,6 +1126,107 @@
         "title": "ConditionItem",
         "type": "object"
       },
+      "DecoyAlarm": {
+        "additionalProperties": false,
+        "description": "Somebody used a decoy key or carried it to another node.",
+        "properties": {
+          "attempts": {
+            "default": 0,
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "decoy_node_id": {
+            "title": "Decoy Node Id",
+            "type": "string"
+          },
+          "first_at": {
+            "format": "date-time",
+            "title": "First At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "used",
+              "copied"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_at": {
+            "format": "date-time",
+            "title": "Last At",
+            "type": "string"
+          },
+          "seen_node_id": {
+            "description": "Узел, который отклонил ключ или на который его унесли",
+            "title": "Seen Node Id",
+            "type": "string"
+          },
+          "source_ip": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ip"
+          },
+          "source_node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Node Id"
+          },
+          "user": {
+            "title": "User",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "decoy_node_id",
+          "seen_node_id",
+          "user",
+          "first_at",
+          "last_at"
+        ],
+        "title": "DecoyAlarm",
+        "type": "object"
+      },
+      "DecoyState": {
+        "additionalProperties": false,
+        "description": "Planted decoy keys and alarms raised by them.",
+        "properties": {
+          "alarms": {
+            "items": {
+              "$ref": "#/components/schemas/DecoyAlarm"
+            },
+            "title": "Alarms",
+            "type": "array"
+          },
+          "planted_node_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Planted Node Ids",
+            "type": "array"
+          }
+        },
+        "title": "DecoyState",
+        "type": "object"
+      },
       "Fact": {
         "additionalProperties": false,
         "description": "Single observed or declarative fact with provenance and freshness.",
@@ -1455,6 +1565,26 @@
         "title": "ForesightChange",
         "type": "object"
       },
+      "ForesightChokepoint": {
+        "additionalProperties": false,
+        "description": "Node that new paths pass through: the right place for a decoy key.",
+        "properties": {
+          "changes_count": {
+            "title": "Changes Count",
+            "type": "integer"
+          },
+          "node_id": {
+            "title": "Node Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "changes_count"
+        ],
+        "title": "ForesightChokepoint",
+        "type": "object"
+      },
       "ForesightPathsResponse": {
         "additionalProperties": false,
         "description": "New paths after one imagined change, easiest first (up to 5).",
@@ -1485,6 +1615,13 @@
           "checked_count": {
             "title": "Checked Count",
             "type": "integer"
+          },
+          "chokepoints": {
+            "items": {
+              "$ref": "#/components/schemas/ForesightChokepoint"
+            },
+            "title": "Chokepoints",
+            "type": "array"
           },
           "closed_now": {
             "title": "Closed Now",
@@ -1929,6 +2066,7 @@
             "enum": [
               "measure",
               "weakness",
+              "decoy",
               "undo",
               "restore"
             ],
@@ -2029,6 +2167,9 @@
           },
           "current_role": {
             "$ref": "#/components/schemas/Role"
+          },
+          "decoys": {
+            "$ref": "#/components/schemas/DecoyState"
           },
           "goals": {
             "items": {
@@ -3152,7 +3293,8 @@
             "default": "lab_label",
             "enum": [
               "lab_label",
-              "ssh_dir"
+              "ssh_dir",
+              "decoy"
             ],
             "title": "Origin",
             "type": "string"
@@ -3175,6 +3317,40 @@
           "key_id"
         ],
         "title": "PublicKeyIdentityReport",
+        "type": "object"
+      },
+      "RejectedKeyReport": {
+        "additionalProperties": false,
+        "description": "Key that sshd of this node refused, from its own journal; a fingerprint, never a key.",
+        "properties": {
+          "count": {
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "key_id": {
+            "pattern": "^SHA256:[A-Za-z0-9+/]{43}$",
+            "title": "Key Id",
+            "type": "string"
+          },
+          "source_ip": {
+            "format": "ipvanyaddress",
+            "title": "Source Ip",
+            "type": "string"
+          },
+          "user": {
+            "pattern": "^(?:[A-Za-z0-9_.-]{1,64}|\\?)$",
+            "title": "User",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key_id",
+          "user",
+          "source_ip",
+          "count"
+        ],
+        "title": "RejectedKeyReport",
         "type": "object"
       },
       "RejectedMeasureInfo": {

@@ -7,11 +7,17 @@ exactly what the screen would show after the change is really made. Nothing touc
 from __future__ import annotations
 
 import hashlib
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from backend.contracts.api import ForesightChange, ForesightResponse, ForesightStrengthening
+from backend.contracts.api import (
+    ForesightChange,
+    ForesightChokepoint,
+    ForesightResponse,
+    ForesightStrengthening,
+)
 from backend.contracts.common import (
     AccessLevel,
     FactSource,
@@ -191,6 +197,8 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                 )
 
     for key_id, holders in sorted(index.key_holders.items()):
+        if any(fact.attributes.get("origin") == "decoy" for _, _, fact in holders):
+            continue
         where = {node for node, _, _ in holders}
         label = short_key(holders[0][2])
         for target in nodes:
@@ -391,6 +399,8 @@ def foresee(
     )
     changes = list_changes(inventory, snapshot)
     items: list[ForesightChange] = []
+    crossed: Counter[str] = Counter()
+    ends = {inventory.lab.start.node_id, snapshot.target_node}
     for change in changes:
         after = _evaluate(inventory, weights, snapshot, change.apply(list(snapshot.facts)))
         fresh = [p for p in after.confirmed_paths if p.id not in known]
@@ -398,6 +408,7 @@ def foresee(
         verdict: Literal["opens", "unclear", "safe"] = (
             "opens" if fresh else "unclear" if maybe or not reliable else "safe"
         )
+        crossed.update({n for p in fresh for n in p.nodes_involved} - ends)
         items.append(
             ForesightChange(
                 id=change.id,
@@ -446,6 +457,10 @@ def foresee(
         opening_count=len(opening),
         items=items,
         strengthening=strengthening,
+        chokepoints=[
+            ForesightChokepoint(node_id=node, changes_count=count)
+            for node, count in sorted(crossed.items(), key=lambda c: (-c[1], c[0]))
+        ],
     )
 
 

@@ -42,6 +42,10 @@ DEFAULT_LAB_KEYS_DIR = "/etc/lab-keys"
 PASSWD_PATH = Path("/etc/passwd")
 GROUP_PATH = Path("/etc/group")
 SSHD_CONFIG_PATH = "/etc/ssh/sshd_config"
+SSHD_LOG_PATH = Path("/var/log/lab-sshd.log")
+MAX_SSHD_LOG_CHUNK = 1024 * 1024
+MAX_REJECTED_KEYS = 50
+DECOY_DIR = "decoys"
 RELOAD_GRACE_SEC = 3.0
 
 ADMIN_GROUPS: frozenset[str] = frozenset({"sudo", "wheel", "admin"})
@@ -115,6 +119,11 @@ ENCRYPTED_PEM_RE = re.compile(
     rb"^-----BEGIN (?:ENCRYPTED PRIVATE KEY-----|[A-Z0-9 ]+-----\r?\nProc-Type: 4,ENCRYPTED)"
 )
 KEYGEN_LINE_RE = re.compile(r"^\d+ (SHA256:[A-Za-z0-9+/]{43}) (.*) \([^()]+\)$")
+REJECTED_KEY_RE = re.compile(
+    r"Failed publickey for (?:invalid user )?(.{1,256}?) from ([0-9a-fA-F.:]{2,45}) port \d+ ssh2: "
+    r"\S+ (SHA256:[A-Za-z0-9+/]{43})$"
+)
+PLAIN_USER_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 SSHD_TITLE_RE = re.compile(r"^sshd: \S*sshd(.*?) \[listener\]")
 NEUTRAL_CONNECTION = "user=nobody,host=127.0.0.1,addr=127.0.0.1,laddr=127.0.0.1,lport=1"
 MATCH_LINE_RE = re.compile(r"^\s*Match\s", re.IGNORECASE)
@@ -1341,11 +1350,14 @@ def collect_public_key_identities(
     The same key readable by an ordinary user makes the admin-only copy irrelevant.
     """
     issued = _lab_label_ids(lab_keys_dir)
+    decoys = _lab_label_ids(lab_keys_dir / DECOY_DIR)
     best: dict[str, dict[str, Any]] = {}
     for account in accounts:
         for item in _collect_ssh_dir_keys(account):
             if item["key_id"] in issued:
                 item["origin"] = "lab_label"
+            if item["key_id"] in decoys:
+                item["origin"] = "decoy"
             known = best.get(item["key_id"])
             if known is None or (known["requires_admin"] and not item["requires_admin"]):
                 best[item["key_id"]] = item
@@ -1581,6 +1593,51 @@ def _route_lines() -> tuple[str, ...]:
     return tuple(sorted(" ".join(p[:2] + p[7:8]) for p in (ln.split() for ln in lines[1:])))
 
 
+class RejectedKeyLog:
+    """Reads new lines of the sshd journal and counts keys it refused.
+
+    Only lines about refused keys change the state: probes of the neighbours write to the same
+    journal every few seconds, and reacting to them would make the agents wake each other forever.
+    """
+
+    def __init__(self, path: Path = SSHD_LOG_PATH) -> None:
+        self.path = path
+        self._offset = 0
+        self._tail = b""
+        self.counts: dict[tuple[str, str, str], int] = {}
+
+    def refresh(self) -> tuple[tuple[tuple[str, str, str], int], ...]:
+        """Take new lines into account and return a comparable state."""
+        try:
+            with self.path.open("rb") as fh:
+                size = os.fstat(fh.fileno()).st_size
+                if size < self._offset:
+                    self._offset, self._tail = 0, b""
+                fh.seek(self._offset)
+                chunk = fh.read(MAX_SSHD_LOG_CHUNK)
+        except OSError:
+            return tuple(sorted(self.counts.items()))
+        self._offset += len(chunk)
+        *lines, tail = (self._tail + chunk).split(b"\n")
+        self._tail = tail[-4096:]
+        for line in lines:
+            match = REJECTED_KEY_RE.match(line.decode("utf-8", errors="replace").strip())
+            if match is None:
+                continue
+            user, source_ip, key_id = match.groups()
+            key = (key_id, user if PLAIN_USER_RE.fullmatch(user) else "?", source_ip)
+            if key in self.counts or len(self.counts) < MAX_REJECTED_KEYS:
+                self.counts[key] = self.counts.get(key, 0) + 1
+        return tuple(sorted(self.counts.items()))
+
+    def report(self) -> list[dict[str, Any]]:
+        """Entries for the node report: fingerprints and addresses only."""
+        return [
+            {"key_id": key_id, "user": user, "source_ip": source_ip, "count": count}
+            for (key_id, user, source_ip), count in self.refresh()
+        ]
+
+
 def state_signature(watched: WatchSet) -> tuple[Any, ...]:
     """Cheap fingerprint of local state: file metadata, listeners and routes."""
     items: list[Any] = [_stat_key(path) for path in watched.files]
@@ -1601,19 +1658,20 @@ class NodeCollector:
         self.inventory_path = inventory_path
         self.lab_keys_dir = lab_keys_dir
         self.sshd = SshdState()
+        self.rejected = RejectedKeyLog()
 
     def signature(self) -> tuple[Any, ...]:
         """Fingerprint of everything a report depends on, cheap enough for every second."""
         # The /etc directory itself changes when account tools replace their files in it.
         files = [str(PASSWD_PATH), str(GROUP_PATH), "/etc", *self.sshd.config_files]
-        dirs = [f"{SSHD_CONFIG_PATH}.d", str(self.lab_keys_dir)]
+        dirs = [f"{SSHD_CONFIG_PATH}.d", str(self.lab_keys_dir), str(self.lab_keys_dir / DECOY_DIR)]
         for account in read_local_accounts():
             patterns = self.sshd.key_patterns.get(account.user) or DEFAULT_AUTHORIZED_KEYS_FILES
             files += authorized_keys_paths(account, patterns)
             dirs += [str(path) for path in _ssh_dir_tree(account)[0]] or [
                 f"{account.home.rstrip('/')}/.ssh"
             ]
-        return state_signature(WatchSet(tuple(files), tuple(dirs)))
+        return (*state_signature(WatchSet(tuple(files), tuple(dirs))), self.rejected.refresh())
 
     def collect(self, targets: Sequence[ProbeKey] = ()) -> tuple[dict[str, Any], set[ProbeKey]]:
         """Collect one anonymized AgentNodeReport and the set of probed (node, port, service)."""
@@ -1647,6 +1705,7 @@ class NodeCollector:
             "public_key_identities": collect_public_key_identities(self.lab_keys_dir, accounts),
             "local_accounts": collect_local_accounts(accounts, self.sshd.refused_users),
             "peer_reachability": collect_peer_reachability(plan),
+            "rejected_keys": self.rejected.report(),
             "mgmt_isolation_ok": mgmt_isolation_ok,
             "mgmt_isolation_notes": mgmt_isolation_notes,
         }
@@ -1838,6 +1897,8 @@ ALLOWED_TASKS: dict[str, tuple[str, tuple[tuple[re.Pattern[str], ...], ...]]] = 
                     "restore-sim-web-01",
                     "remove-web-app-cred",
                     "restore-web-app-cred",
+                    "plant-decoy",
+                    "remove-decoy",
                 ),
             ),
         ),
