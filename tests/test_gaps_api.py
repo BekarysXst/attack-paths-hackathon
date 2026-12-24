@@ -1,7 +1,4 @@
-"""Gaps of the API, rounds and operator actions.
-
-Tests marked "ПАДАЕТ" fail on purpose: each one reproduces a confirmed defect.
-"""
+"""Gaps of the API, rounds and operator actions found by an independent check."""
 
 from __future__ import annotations
 
@@ -271,14 +268,50 @@ def _operator_client(client: TestClient) -> None:
     client.post = post  # type: ignore[method-assign]
 
 
-def test_restore_is_refused_or_recorded_in_a_round(tmp_path: Path, inv: InventoryConfig) -> None:
-    """Restoring reopens the original paths: the round must not count them as a finding."""
+def _finish(client: TestClient, node: str) -> str:
+    """Let the node carry out the command that waits for it; return the action ID."""
+    (task,) = _tasks(client, node)
+    assert _answer(client, node, task)
+    return str(_latest(client)["id"])
+
+
+def test_buttons_that_open_old_paths_wait_for_the_end_of_a_round(
+    tmp_path: Path, inv: InventoryConfig
+) -> None:
     with _lab(tmp_path, ON) as (client, _):
         _operator_client(client)
+        assert _start(client, "weakness", "ssh-port").status_code == 200
+        before = _finish(client, "app")
         round_id = _start_round(client, _clean_baseline(client, inv))["id"]
-        refused = _start(client, "restore").status_code == 409
-        recorded = client.get(f"/api/v1/rounds/{round_id}").json()["manual_actions"]
-        assert refused or recorded
+        assert _start(client, "restore").status_code == 409
+        assert _start(client, "undo", before).status_code == 409
+        assert _start(client, "weakness", "trust-key").status_code == 200
+        added = _finish(client, "bak")
+        assert _start(client, "undo", added).status_code == 200, "a change of this round"
+        _finish(client, "bak")
+        noted = client.get(f"/api/v1/rounds/{round_id}").json()["manual_actions"]
+        assert len(noted) == 2 and all(n.startswith("Кнопка на экране: ") for n in noted)
+        stop = {"reason": "Конец проверки"}
+        client.post(f"/api/v1/rounds/{round_id}/stop", json=stop, headers=OPERATOR_HEADERS)
+        assert _start(client, "restore").status_code == 200
+
+
+def test_round_does_not_start_while_a_command_runs(tmp_path: Path, inv: InventoryConfig) -> None:
+    with _lab(tmp_path, ON) as (client, _):
+        _operator_client(client)
+        body = {"baseline_snapshot_id": _clean_baseline(client, inv)}
+        assert _start(client, "restore").status_code == 200
+        refused = client.post("/api/v1/rounds", json=body, headers=OPERATOR_HEADERS)
+        assert refused.status_code == 409
+
+
+def test_plan_is_refused_after_the_lab_changed(tmp_path: Path, inv: InventoryConfig) -> None:
+    """The newest snapshot may still be the old one: compare with the reports, too."""
+    with _lab(tmp_path, ON) as (client, _):
+        _operator_client(client)
+        snapshot_id = _clean_baseline(client, inv)
+        client.post(REPORTS, json=_app_report(inv, open_ssh=True))
+        assert _start(client, "measure", "M-01", snapshot_id=snapshot_id).status_code == 409
 
 
 def test_double_clicks_start_one_action(tmp_path: Path) -> None:
@@ -329,3 +362,56 @@ def test_answer_after_timeout_does_not_change_the_journal(tmp_path: Path) -> Non
         assert not _answer(client, "bak", task)
         item = _latest(client)
         assert (item["status"], item["can_undo"]) == ("failed", True), "it may have been applied"
+
+
+# --------------------------------------------------------------- manual facts
+
+
+@pytest.mark.parametrize(
+    ("field", "text"),
+    [
+        ("rationale", "пароль: Qwerty123"),
+        ("rationale", "password=Qwerty123"),
+        ("rationale", "$5$salt$abcdef"),
+        ("subject", "$argon2id$v=19$m=1"),
+        ("rationale", "8846f7eaee8fb117ad06bdd830b7586c"),
+        ("subject", "Один\x00пароль"),
+        ("author", "oper\x1b[31mator"),
+        ("author", "oper\u202eator"),
+    ],
+)
+def test_fact_text_with_a_secret_or_control_characters_is_refused(
+    tmp_path: Path, field: str, text: str
+) -> None:
+    with _lab(tmp_path) as (client, _):
+        resp = client.post("/api/v1/facts", json={**FACT, field: text}, headers=OPERATOR_HEADERS)
+        assert resp.status_code == 422
+        assert resp.json()["details"][0]["field"] == field
+        assert text not in resp.text
+        fact = client.post("/api/v1/facts", json=FACT, headers=OPERATOR_HEADERS).json()
+        reason = {"reason": "Больше не так", "author": "operator"} | (
+            {"author": text} if field == "author" else {"reason": text}
+        )
+        url = f"/api/v1/facts/{fact['id']}/revoke"
+        assert client.post(url, json=reason, headers=OPERATOR_HEADERS).status_code == 422
+
+
+def test_ordinary_fact_text_is_accepted(tmp_path: Path) -> None:
+    text = "Один и тот же пароль у temp на dev и bak.\nПодтвердил владелец (ключ SHA256:abc)"
+    with _lab(tmp_path) as (client, _):
+        body = {**FACT, "rationale": text}
+        assert client.post("/api/v1/facts", json=body, headers=OPERATOR_HEADERS).status_code == 200
+
+
+def test_correction_keeps_the_category(tmp_path: Path) -> None:
+    with _lab(tmp_path) as (client, _):
+        old = client.post("/api/v1/facts", json=FACT, headers=OPERATOR_HEADERS).json()["id"]
+        other = {
+            **FACT,
+            "fact_type": "stored_credential",
+            "attributes": {},
+            "supersedes_fact_id": old,
+        }
+        assert client.post("/api/v1/facts", json=other, headers=OPERATOR_HEADERS).status_code == 422
+        same = {**FACT, "supersedes_fact_id": old}
+        assert client.post("/api/v1/facts", json=same, headers=OPERATOR_HEADERS).status_code == 200
