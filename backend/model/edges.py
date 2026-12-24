@@ -502,7 +502,10 @@ def _stored_credential_edges(index: FactsIndex) -> tuple[list[Edge], dict[Token,
             if from_id == to_id:
                 continue
             for ch in _channels(index, from_id, to_id, ports, service):
+                unknown: tuple[Premise, ...] = ()
                 if service == "ssh" and ch.service is not None:
+                    if ch.service.login_config_unknown:
+                        unknown = (_unknown_sshd(to_id, ch.port),)
                     if cred_kind == "password" and ch.service.password_authentication is False:
                         continue
                     if cred_kind == "ssh_key" and ch.service.pubkey_authentication is False:
@@ -517,7 +520,7 @@ def _stored_credential_edges(index: FactsIndex) -> tuple[list[Edge], dict[Token,
                         token=token,
                         network=ch.network,
                         port=ch.port,
-                        premises=(premise, *ch.premises),
+                        premises=(premise, *unknown, *ch.premises),
                         title=(
                             f"доступ {from_id} → {to_id}:{ch.port} по сохранённым учётным "
                             f"данным ({cred})"

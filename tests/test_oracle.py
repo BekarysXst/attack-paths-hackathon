@@ -276,8 +276,8 @@ class Oracle:
             return _any(self.reach(a, c.target, c.port, net) for net in self.s.nets)
         ways: list[Truth] = []
         for sshd, _, open_ in self._ssh_routes(a, c.target):
-            auth: Truth = True
             unknown: Truth = None
+            auth: Truth = True if sshd.known else unknown
             if c.kind == "password":
                 auth = sshd.pwd if sshd.known else unknown
             elif c.kind == "ssh_key":
@@ -789,14 +789,6 @@ def found_sets(res: ModelEvaluationResult) -> tuple[set[frozenset[Weak]], set[fr
     return {weak_set(p) for p in res.confirmed_paths}, {weak_set(p) for p in res.conditional_paths}
 
 
-def without_known_gaps(stand: Stand) -> Stand:
-    """Keep the big comparison free of the defects that have their own tests below."""
-    for cred in stand.creds:
-        if any(not d.known for d in stand.ssh.get(cred.target, ())):
-            cred.kind = "unspecified"
-    return stand
-
-
 def key_of(node: str) -> str:
     return "SHA256:" + (node * 22)[:43]
 
@@ -932,7 +924,7 @@ def test_every_path_is_found_and_nothing_else(part: int) -> None:
     confirmed = conditional = 0
     for seed in range(part * 1000, part * 1000 + 350):
         rng = random.Random(seed)
-        stand = without_known_gaps(random_stand(rng, richness=rng.choice([1, 1.5, 2])))
+        stand = random_stand(rng, richness=rng.choice([1, 1.5, 2]))
         oracle = Oracle(stand)
         if len(oracle.weaknesses()) > 18:
             continue
@@ -1098,7 +1090,7 @@ def test_plan_is_closing_and_smallest_against_brute_force() -> None:
     checked = 0
     for seed in range(260):
         rng = random.Random(seed)
-        stand = without_known_gaps(random_stand(rng, richness=2))
+        stand = random_stand(rng, richness=2)
         for daemons in stand.ssh.values():
             for d in daemons:
                 d.known = True
@@ -1156,8 +1148,7 @@ def test_same_password_works_in_both_directions() -> None:
     assert counts == [1, 1]
 
 
-@pytest.mark.xfail(strict=True, reason="edges._stored_credential_edges ignores unknown settings")
-def test_defect_credential_for_unreadable_sshd_is_conditional() -> None:
+def test_credential_for_unreadable_sshd_is_conditional() -> None:
     stand = lab()
     stand.trusts, stand.groups = [], []
     stand.ssh["app"][0].known = False
