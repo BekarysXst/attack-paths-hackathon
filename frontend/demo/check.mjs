@@ -136,10 +136,11 @@ await step('Раунд жюри: убрать, остановить новый',
   await weakness('ssh-port', 'Внести');
   await wait('нового пути до базы пока нет');
   await shot('14-round-nopath');
-  await frame.click('Остановить раунд');
-  await frame.click('Сбой на стенде');
-  await frame.click('Остановить', 'dialog button[type=submit]');
-  await wait('Раунд остановлен');
+  await wait('Проверено: новых путей нет', 25000);
+  await shot('15-round-checked');
+  await frame.click('Закончить раунд с этим итогом');
+  await wait('Изменение проверено: новых путей до цели нет');
+  await shot('16-round-ended');
 });
 await step('Возврат в исходное состояние', async () => {
   await weakness('ssh-port', 'Убрать');

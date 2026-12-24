@@ -253,6 +253,9 @@ class DemoServer {
       return;
     }
     round.changes = factChanges(baseline.snapshot.facts, this.world(round.goal_id).report.snapshot.facts);
+    const passed = Date.now() - Date.parse(round.started_at);
+    round.change_offset_ms = round.changes.length === 0 ? null : (round.change_offset_ms ?? Math.max(0, passed - NOTICE_MS));
+    round.change_seen_ms = round.changes.length === 0 ? null : passed;
     round.changed_fact_ids = round.changes.map((c) => c.fact_id);
     round.data_sources = [...new Set(round.changes.map((c) => c.source))];
   }
@@ -278,12 +281,18 @@ class DemoServer {
     });
   }
 
+  /** Как на сервере: лимит идёт от изменения стенда, до него время стоит. */
+  private sinceChange(round: JuryRound): number {
+    const offset = round.change_offset_ms ?? null;
+    return offset === null ? 0 : Math.max(0, Date.now() - Date.parse(round.started_at) - offset);
+  }
+
   private roundView(id: string): JuryRound {
     if (this.round?.id !== id) {
       throw new Refusal(404, "not_found", "Раунд не найден");
     }
     const { active, ...view } = this.round;
-    return active ? { ...view, elapsed_ms: Date.now() - Date.parse(view.started_at) } : view;
+    return active ? { ...view, elapsed_ms: this.sinceChange(view) } : view;
   }
 
   private startRound(baseline: string): JuryRound {
@@ -322,16 +331,22 @@ class DemoServer {
     return this.roundView(id);
   }
 
-  private closeRound(id: string, how: { shown: string } | { reason: string }): JuryRound {
+  private closeRound(id: string, how: { shown: string } | { reason: string; conclude?: boolean }): JuryRound {
     this.roundView(id);
     const round = this.round;
     if (!round?.active) {
       throw new Refusal(409, "conflict", "Раунд уже завершён");
     }
     const now = Date.now();
-    const ms = now - Date.parse(round.started_at);
+    const ms = this.sinceChange(round);
+    round.elapsed_ms = ms;
     if ("reason" in how) {
-      Object.assign(round, { status: "cancelled", stop_reason: how.reason });
+      Object.assign(
+        round,
+        how.conclude
+          ? { status: "completed_no_path", verdict_text: "Изменение проверено: новых путей до цели нет" }
+          : { status: "cancelled", stop_reason: how.reason }
+      );
     } else {
       if (how.shown !== round.detected_snapshot_id) {
         throw new Refusal(409, "conflict", "Показанные пути не относятся к этому раунду");
@@ -801,7 +816,7 @@ class DemoServer {
       case "POST rounds/*/shown":
         return this.closeRound(id, { shown: data.snapshot_id });
       case "POST rounds/*/stop":
-        return this.closeRound(id, { reason: data.reason });
+        return this.closeRound(id, { reason: data.reason, conclude: data.conclude });
       default:
         throw new Refusal(404, "not_found", "Нет такого адреса");
     }
