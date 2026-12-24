@@ -102,7 +102,11 @@ try {
     await seen('До базы ведут 4 пути');
     await shot('01-paths');
   });
-  await step('Вход оператора по коду', async () => {
+  await step('Вход оператора', async () => {
+    if (!(await api('GET', '/lab')).operator_code_required) {
+      await page.waitFor("[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Оператор' && b.getAttribute('aria-pressed') === 'true')", { what: 'роль оператора без кода' });
+      return 'роль открыта без кода (OPERATOR_OPEN)';
+    }
     await page.click('Оператор', 'button');
     await page.fill('dialog input, [role=dialog] input', CODE);
     await page.click('Войти как оператор');

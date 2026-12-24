@@ -245,6 +245,8 @@ services:
       DB_PATH: /app/data/attack_paths.sqlite3
       AGENT_TOKENS: "ws=${AGENT_TOKEN_WS},web=${AGENT_TOKEN_WEB},dev=${AGENT_TOKEN_DEV},app=${AGENT_TOKEN_APP},bak=${AGENT_TOKEN_BAK},db=${AGENT_TOKEN_DB}"
       OPERATOR_CODE: "${OPERATOR_CODE:?код оператора не создан, запустите ./scripts/up.sh}"
+      # "true" пускает в роль «Оператор» без кода: для показа, когда экран открывает жюри.
+      OPERATOR_OPEN: "${OPERATOR_OPEN:-false}"
     volumes:
       - backend_data:/app/data
       - ./config:/app/config:ro

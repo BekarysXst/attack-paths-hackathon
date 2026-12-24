@@ -22,4 +22,8 @@ wait_settled "$TIMEOUT_SEC"
 
 echo
 echo "Готово. Откройте http://localhost:5173"
-echo "Код оператора: $(sed -n 's/^OPERATOR_CODE=//p' .env)"
+if grep -qix 'OPERATOR_OPEN=true' .env; then
+  echo "Роль «Оператор» открыта без кода: стендом может управлять каждый, кто откроет экран"
+else
+  echo "Код оператора: $(sed -n 's/^OPERATOR_CODE=//p' .env)"
+fi

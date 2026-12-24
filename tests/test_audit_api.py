@@ -1074,3 +1074,9 @@ def test_repeated_revoke_keeps_the_first_record(tmp_path: Path) -> None:
         assert client.post(url, json=second, headers=OPERATOR_HEADERS).status_code == 409
         fact = state.db.get_manual_fact("seed-pwd-dev-bak")
         assert fact is not None and fact.revoke_reason == "Пароли разведены"
+
+
+@pytest.mark.parametrize(("value", "is_open"), [("true", True), ("false", False), ("", False)])
+def test_operator_role_is_open_only_when_asked(value: str, is_open: bool) -> None:
+    settings = ApiSettings.from_env({"OPERATOR_CODE": "123456", "OPERATOR_OPEN": value})
+    assert (settings.operator_code is None) is is_open

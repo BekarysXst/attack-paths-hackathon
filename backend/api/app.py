@@ -63,7 +63,7 @@ def _warn_about_access(ctx: AppState) -> None:
         if missing:
             logger.warning("No agent token for nodes: %s, they will be refused", ", ".join(missing))
     if not ctx.gate.required:
-        logger.warning("OPERATOR_CODE is not set: the operator role is not protected")
+        logger.warning("No operator code is asked: the operator role is open to everyone")
 
 
 def create_app(

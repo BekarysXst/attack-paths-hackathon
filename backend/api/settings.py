@@ -96,7 +96,12 @@ class ApiSettings:
             max_body_bytes=256 * 1024 if max_body is None else max(1024, int(max_body)),
             max_report_bytes=1024 * 1024 if max_report is None else max(1024, int(max_report)),
             agent_tokens=_parse_agent_tokens(src.get("AGENT_TOKENS", "")),
-            operator_code=src.get("OPERATOR_CODE", "").strip() or None,
+            # OPERATOR_OPEN lets anyone who can open the page act as the operator (a live demo).
+            operator_code=(
+                None
+                if _env_bool(src, "OPERATOR_OPEN", False)
+                else src.get("OPERATOR_CODE", "").strip() or None
+            ),
             cors_origins=origins,
             ui_actions=_env_bool(src, "UI_ACTIONS", False),
             trusted_proxies=proxies,
