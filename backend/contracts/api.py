@@ -161,6 +161,18 @@ class ForesightPathsResponse(StrictModel):
     paths: list[AttackPath]
 
 
+class RoundForecastResponse(StrictModel):
+    """Whether the new paths of a jury round were listed before the round began."""
+
+    round_id: str
+    checked_count: int
+    opening_count: int
+    change_id: str | None = Field(
+        default=None, description="Изменение, для которого этот путь был посчитан заранее"
+    )
+    title: str | None = None
+
+
 class ManualFactCreateRequest(StrictModel):
     """Request for POST /api/v1/facts (manual & simulation facts only, no secrets)."""
 

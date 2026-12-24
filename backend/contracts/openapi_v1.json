@@ -620,6 +620,7 @@
           "kind": {
             "enum": [
               "new_account",
+              "new_service",
               "unknown_key_owner",
               "unknown_sshd_config"
             ],
@@ -3793,6 +3794,54 @@
         "title": "RoundEvent",
         "type": "object"
       },
+      "RoundForecastResponse": {
+        "additionalProperties": false,
+        "description": "Whether the new paths of a jury round were listed before the round began.",
+        "properties": {
+          "change_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Изменение, для которого этот путь был посчитан заранее",
+            "title": "Change Id"
+          },
+          "checked_count": {
+            "title": "Checked Count",
+            "type": "integer"
+          },
+          "opening_count": {
+            "title": "Opening Count",
+            "type": "integer"
+          },
+          "round_id": {
+            "title": "Round Id",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "round_id",
+          "checked_count",
+          "opening_count"
+        ],
+        "title": "RoundForecastResponse",
+        "type": "object"
+      },
       "RoundShownRequest": {
         "additionalProperties": false,
         "description": "Request for POST /api/v1/rounds/{id}/shown.\n\nClient reports ONLY which snapshot and new path IDs rendered on screen.\nDuration and limit verdict are strictly computed by the server (SPEC 8, 9).",
@@ -5894,6 +5943,85 @@
           }
         },
         "summary": "Get Round"
+      }
+    },
+    "/api/v1/rounds/{round_id}/forecast": {
+      "get": {
+        "operationId": "get_round_forecast_api_v1_rounds__round_id__forecast_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "round_id",
+            "required": true,
+            "schema": {
+              "title": "Round Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoundForecastResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Get Round Forecast"
       }
     },
     "/api/v1/rounds/{round_id}/shown": {

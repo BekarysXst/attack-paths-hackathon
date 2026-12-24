@@ -35,6 +35,7 @@ from backend.contracts import (
     AgentTaskAck,
     AgentTaskResult,
     AgentTasksResponse,
+    AttackPath,
     CheckCreateRequest,
     CheckRun,
     ComparisonResult,
@@ -55,6 +56,7 @@ from backend.contracts import (
     RemediationMeasureSpec,
     Report,
     Role,
+    RoundForecastResponse,
     RoundShownRequest,
     RoundStartRequest,
     RoundStopRequest,
@@ -66,6 +68,7 @@ from backend.contracts import (
 from backend.plans import (
     check_plan_staleness,
     derive_measures,
+    find_foreseen,
     foresee,
     paths_after_change,
     preview_remediation_plan,
@@ -440,6 +443,31 @@ def build_api_router() -> APIRouter:
         if jury_round is None:
             raise not_found("Раунд жюри не найден")
         return present_round(state, jury_round)
+
+    @router.get("/rounds/{round_id}/forecast", response_model=RoundForecastResponse)
+    def get_round_forecast(
+        round_id: str,
+        _role: Role = Depends(get_caller_role),
+        state: AppState = Depends(get_ctx),
+    ) -> RoundForecastResponse:
+        jury_round = state.db.get_round(round_id)
+        if jury_round is None:
+            raise not_found("Раунд жюри не найден")
+        baseline = _require_snapshot(state, jury_round.baseline_snapshot_id)
+        shown: list[AttackPath] = []
+        if jury_round.detected_snapshot_id is not None:
+            report = _report_for(state, _require_snapshot(state, jury_round.detected_snapshot_id))
+            shown = [p for p in report.confirmed_paths if p.id in jury_round.new_path_ids]
+        change, checked, opening = find_foreseen(
+            inventory=state.inventory, weights=state.weights, snapshot=baseline, paths=shown
+        )
+        return RoundForecastResponse(
+            round_id=round_id,
+            checked_count=checked,
+            opening_count=opening,
+            change_id=change.id if change else None,
+            title=change.title if change else None,
+        )
 
     @router.post("/rounds/{round_id}/shown", response_model=JuryRound)
     def mark_round_shown(
