@@ -197,6 +197,8 @@ class SshdState:
     pubkey_authentication: bool | None = None
     key_patterns: dict[str, list[str]] = field(default_factory=dict)
     refused_users: set[str] = field(default_factory=set)
+    # Accounts that may not use a password although some other account may (`Match User`).
+    keys_only_users: set[str] = field(default_factory=set)
     strict_modes: bool = False  # True only when every daemon certainly checks file owners
     config_files: list[str] = field(default_factory=lambda: [SSHD_CONFIG_PATH])
 
@@ -594,7 +596,8 @@ def collect_local_accounts(
 ) -> list[dict[str, Any]]:
     """Describe login accounts without any password material.
 
-    A password of an account that sshd refuses (AllowUsers and others) opens nothing: `locked`.
+    A password of an account that sshd refuses (AllowUsers and others) or lets in by key only
+    (`Match User`) opens nothing: `locked`.
     """
     refused = set(refused_users)
     return [
@@ -856,6 +859,7 @@ def query_sshd(
     stale = unproven = False  # settings surely / possibly edited after the daemon read them
     per_user: dict[str, list[dict[str, list[str]]]] = {}
     refusals: dict[str, set[bool]] = {}
+    uncertain: set[str] = set()
     failed = False
 
     for options in daemons or [()]:
@@ -901,6 +905,7 @@ def query_sshd(
                     )
                 else:
                     refusals.setdefault(account.user, set()).add(False)
+                    uncertain.add(account.user)
         if not scoped:
             scoped = [base]
             for account in accounts:
@@ -929,6 +934,12 @@ def query_sshd(
 
     if state.running and not unproven:
         state.refused_users = {user for user, answers in refusals.items() if answers == {True}}
+        if any(_accepts_password(values) for values in results):
+            state.keys_only_users = {
+                user
+                for user, variants in per_user.items()
+                if user not in uncertain and not any(_accepts_password(v) for v in variants)
+            }
         state.strict_modes = not failed and all(
             _flag(values, "strictmodes", "no") for values in results
         )
@@ -1825,7 +1836,9 @@ class NodeCollector:
                 self.sshd.strict_modes,
             ),
             "public_key_identities": collect_public_key_identities(self.lab_keys_dir, accounts),
-            "local_accounts": collect_local_accounts(accounts, self.sshd.refused_users),
+            "local_accounts": collect_local_accounts(
+                accounts, self.sshd.refused_users | self.sshd.keys_only_users
+            ),
             "peer_reachability": collect_peer_reachability(plan),
             "rejected_keys": self.rejected.report(),
             "mgmt_isolation_ok": mgmt_isolation_ok,

@@ -454,6 +454,32 @@ def test_every_daemon_is_compared_with_its_own_config(
     assert state.config_known is not edited_later
 
 
+@pytest.mark.parametrize("answers", [True, False])
+def test_match_user_opens_the_password_of_that_account_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answers: bool
+) -> None:
+    def handler(argv: list[str]) -> tuple[int, str]:
+        user = argv[-1].partition(",")[0]
+        if user == "user=ops" and not answers:
+            return 255, ""
+        return 0, _sshd_t(passwordauthentication="yes" if user == "user=temp" else "no")
+
+    _patch_sshd(monkeypatch, handler, [LISTENER], has_match=True)
+    monkeypatch.setattr(agent, "_reload_pending", lambda *_a, **_k: False)
+    accounts = [_account(tmp_path), _account(tmp_path, "temp", 1001)]
+    state = agent.query_sshd(accounts, [("172.29.0.11", "172.29.0.14")])
+    assert state.password_authentication is True
+    assert state.keys_only_users == ({"ops"} if answers else set()), "keep the path when unsure"
+
+
+def test_password_off_for_everyone_is_not_an_account_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_sshd(monkeypatch, lambda _argv: (0, _sshd_t()), [LISTENER])
+    monkeypatch.setattr(agent, "_reload_pending", lambda *_a, **_k: False)
+    assert agent.query_sshd([_account(tmp_path)], []).keys_only_users == set()
+
+
 def test_match_local_port_does_not_blind_the_node(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

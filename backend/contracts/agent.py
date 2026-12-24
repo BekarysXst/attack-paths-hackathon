@@ -94,7 +94,8 @@ class LocalAccountReport(StrictModel):
         default="unknown",
         description=(
             "Состояние из `passwd -S` (P/L/NP), без чтения /etc/shadow; "
-            "locked также у записи, которой sshd запрещает вход (AllowUsers, DenyUsers и группы)"
+            "locked также у записи, которой sshd запрещает вход (AllowUsers, DenyUsers и группы) "
+            "или вход по паролю, разрешённый на этом узле другим записям (Match)"
         ),
     )
 
