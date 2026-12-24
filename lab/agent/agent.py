@@ -1688,6 +1688,17 @@ def parse_ack(body: bytes) -> Ack:
     )
 
 
+def _refusal_reason(exc: urllib.error.HTTPError) -> str:
+    """Reason written by the backend; it never quotes the report."""
+    try:
+        data = json.loads(exc.read(10_000))
+        parts = [data.get("message"), *(d.get("reason") for d in data.get("details") or [])]
+    except (OSError, ValueError, AttributeError):
+        return "no reason given"
+    texts = dict.fromkeys(" ".join(str(part).split()) for part in parts if part)
+    return _sanitize_text("; ".join(texts), 300) or "no reason given"
+
+
 def post_report(
     backend_url: str,
     agent_id: str,
@@ -1696,7 +1707,7 @@ def post_report(
 ) -> Ack | None:
     """Send the report to /api/v1/agent/reports; None means it was not accepted."""
     endpoint = f"{backend_url.rstrip('/')}/api/v1/agent/reports"
-    body = json.dumps(report, ensure_ascii=False).encode("utf-8")
+    body = json.dumps(report, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace")
     headers = {
         "Content-Type": "application/json",
         "X-Agent-Id": agent_id,
@@ -1714,7 +1725,12 @@ def post_report(
             )
             return parse_ack(resp.read(1_000_000))
     except urllib.error.HTTPError as exc:
-        logger.warning("Backend rejected report (HTTP %s)", exc.code)
+        logger.warning(
+            "Backend rejected report (HTTP %s, %d bytes sent): %s",
+            exc.code,
+            len(body),
+            _refusal_reason(exc),
+        )
         return None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         logger.warning("Failed to send report to %s: %s", endpoint, exc)
@@ -1749,6 +1765,14 @@ class AgentRunner:
         self.normalize = normalize
         self.targets: list[ProbeKey] = []
 
+    def _signature_or_none(self) -> Any:
+        """A file that cannot be examined must not stop the reports."""
+        try:
+            return self.signature()
+        except Exception as exc:
+            _log_once("signature", f"Local changes are not watched: {type(exc).__name__}")
+            return None
+
     def _report_once(self) -> float:
         """Collect and send one report; return the delay before the next one is due."""
         try:
@@ -1769,14 +1793,14 @@ class AgentRunner:
         while not self.should_stop():
             started = self.clock()
             # Taken before collection, so a change made meanwhile is still noticed afterwards.
-            seen = self.signature()
+            seen = self._signature_or_none()
             due = started + self._report_once()
             while not self.should_stop():
                 earliest = started + MIN_REPORT_GAP_SEC
                 now = self.clock()
                 if now >= due:
                     break
-                if now >= earliest and self.signature() != seen:
+                if now >= earliest and self._signature_or_none() != seen:
                     logger.info("Local change detected, reporting immediately")
                     break
                 wake_at = earliest if now < earliest else now + WATCH_TICK_SEC
@@ -1894,7 +1918,9 @@ class TaskWorker:
         run: Callable[[Any], tuple[bool, str]] = run_task,
         sleep: Callable[[float], Any] = time.sleep,
         should_stop: Callable[[], bool] = lambda: False,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self.clock = clock
         self.fetch = fetch
         self.report = report
         self.run_one = run
@@ -1902,7 +1928,12 @@ class TaskWorker:
         self.should_stop = should_stop
 
     def step(self) -> float:
-        """Handle the tasks waiting now; return the pause before the next request."""
+        """Handle the tasks waiting now; return the pause before the next request.
+
+        The backend gives up on a command after a while. A command is never started later than
+        that, even when an earlier one of the same batch took long.
+        """
+        asked_at = self.clock()
         tasks = self.fetch()
         if tasks is None:
             return RETRY_AFTER_FAILURE_SEC
@@ -1910,7 +1941,11 @@ class TaskWorker:
             task_id = task.get("id") if isinstance(task, dict) else None
             if not isinstance(task_id, str):
                 continue
-            ok, output = self.run_one(task)
+            limit = task.get("expires_in_sec")
+            if isinstance(limit, int | float) and self.clock() >= asked_at + limit:
+                ok, output = False, "Срок команды истёк, узел её не выполнял"
+            else:
+                ok, output = self.run_one(task)
             logger.info("Operator task finished (ok=%s)", ok)
             if not self.report(task_id, ok, output):
                 self.sleep(1.0)
