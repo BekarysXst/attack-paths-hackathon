@@ -5,9 +5,9 @@ from __future__ import annotations
 import os
 
 try:
-    from lab.services.common import JsonRequestHandler, http_get_json, serve_forever
+    from lab.services.common import JsonRequestHandler, http_get_json, saved_login, serve_forever
 except ImportError:
-    from common import JsonRequestHandler, http_get_json, serve_forever
+    from common import JsonRequestHandler, http_get_json, saved_login, serve_forever
 
 
 def get_db_url() -> str:
@@ -29,7 +29,9 @@ class AppRequestHandler(JsonRequestHandler):
         db_url = get_db_url()
         timeout_sec = get_timeout_sec()
         try:
-            status_code, payload = http_get_json(f"{db_url}/items", timeout_sec=timeout_sec)
+            status_code, payload = http_get_json(
+                f"{db_url}/items", timeout_sec=timeout_sec, login=saved_login()
+            )
         except RuntimeError as err:
             self.send_json(503, {"status": "error", "service": "app", "detail": str(err)})
             return

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hmac
 import os
 import sqlite3
 import threading
@@ -87,11 +90,34 @@ def build_dump(db_path: Path) -> tuple[str, str, str, int]:
     return dump_sql, dump_sha256, items_sha256, len(items)
 
 
+# Which account may read what; `/healthz` shows only a counter and a checksum.
+ACCOUNTS = {"app": ("DB_APP_LOGIN", "/items"), "backup": ("DB_BACKUP_LOGIN", "/dump")}
+
+
+def is_allowed(header: str | None, path: str) -> bool:
+    """Check HTTP Basic credentials; an account without a configured secret is closed."""
+    if not header or not header.startswith("Basic "):
+        return False
+    try:
+        user, _, secret = base64.b64decode(header[6:], validate=True).decode().partition(":")
+    except (binascii.Error, UnicodeDecodeError):
+        return False
+    variable, allowed_path = ACCOUNTS.get(user, ("", ""))
+    expected = os.environ.get(variable, "") if variable else ""
+    matches = hmac.compare_digest(secret.encode(), expected.encode())
+    return bool(expected) and matches and path == allowed_path
+
+
 class DbRequestHandler(JsonRequestHandler):
     """HTTP handler for control item queries and backup dumps."""
 
     def do_GET(self) -> None:
         db_path = get_db_path()
+        if self.path in ("/items", "/dump") and not is_allowed(
+            self.headers.get("Authorization"), self.path
+        ):
+            self.send_json(401, {"status": "error", "service": "db", "detail": "login_required"})
+            return
         try:
             if self.path == "/healthz":
                 items = fetch_items(db_path)

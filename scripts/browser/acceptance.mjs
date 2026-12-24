@@ -96,9 +96,9 @@ async function juryRound(weakness, label, { confirm = null, onScreen = false } =
 }
 
 try {
-  await step('Главный экран: 3 пути, 6 из 6 узлов', async () => {
+  await step('Главный экран: 4 пути, 6 из 6 узлов', async () => {
     await seen('6 из 6');
-    await seen('До базы ведут 3 пути');
+    await seen('До базы ведут 4 пути');
     await shot('01-paths');
   });
   await step('Вход оператора по коду', async () => {
@@ -147,7 +147,7 @@ try {
 
   await step('Кнопка «Выполнить план» закрывает базу, экран зеленеет сам', async () => {
     await tab('Пути');
-    await seen('До базы ведут 3 пути', 40_000);
+    await seen('До базы ведут 4 пути', 40_000);
     await tab('План');
     await page.click('Выполнить план на стенде', '.run-bar button');
     await seen('Выполнить на стенде?');
@@ -202,7 +202,7 @@ try {
     await page.click('Вернуть стенд в исходное состояние', 'section button');
     await page.click('Вернуть', 'dialog .btn-primary');
     await tab('Пути');
-    await seen('До базы ведут 3 пути', 60_000);
+    await seen('До базы ведут 4 пути', 60_000);
     const { items } = await api('GET', '/actions');
     if (items[0].kind !== 'restore' || items[0].status !== 'done') throw new Error(items[0].message ?? items[0].status);
   });

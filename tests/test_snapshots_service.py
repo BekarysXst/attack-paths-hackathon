@@ -133,15 +133,15 @@ def test_seed_baseline_facts_is_idempotent(
 ) -> None:
     t0 = utc_now()
     seeded = ManualFactsService.seed_baseline_facts(db, inventory, now=t0)
-    assert len(seeded) == len(inventory.baseline_declarative_facts) == 4
+    assert len(seeded) == len(inventory.baseline_declarative_facts) == 5
     v1 = db.get_manual_facts_version()
-    assert v1 == 4
+    assert v1 == 5
 
     # Calling again must not duplicate or bump version
     second = ManualFactsService.seed_baseline_facts(db, inventory, now=t0 + timedelta(seconds=5))
     assert second == []
     assert db.get_manual_facts_version() == v1
-    assert len(db.list_manual_facts()) == 4
+    assert len(db.list_manual_facts()) == 5
 
 
 def test_seed_baseline_facts_skips_when_manual_facts_already_exist(

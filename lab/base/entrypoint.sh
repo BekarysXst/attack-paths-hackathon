@@ -25,6 +25,17 @@ fi
 # scripts/reset_lab.sh recreates the container, so the baseline is seeded again there.
 SEEDED=/var/lib/lab-state/seeded
 if [[ -f /etc/lab-node/init.sh && ! -f "$SEEDED" ]]; then
+  # The node's own key pair: the private half never leaves this node.
+  if [[ -f /etc/lab-own-key/id_ed25519 ]]; then
+    install -o ops -g ops -m 0600 /etc/lab-own-key/id_ed25519 /home/ops/.ssh/id_ed25519
+    install -o ops -g ops -m 0644 /etc/lab-own-key/id_ed25519.pub /home/ops/.ssh/id_ed25519.pub
+  fi
+  # Saved access to the database: a real file, as on a real server.
+  if [[ -n "${DB_LOGIN:-}" && -n "${DB_LOGIN_FILE:-}" ]]; then
+    install -d -o ops -g ops -m 0700 "$(dirname "$DB_LOGIN_FILE")"
+    install -o ops -g ops -m 0600 /dev/null "$DB_LOGIN_FILE"
+    printf '%s\n' "$DB_LOGIN" > "$DB_LOGIN_FILE"
+  fi
   echo "[entrypoint] Running /etc/lab-node/init.sh"
   bash /etc/lab-node/init.sh
   touch "$SEEDED"
@@ -48,10 +59,11 @@ esac
 # 3. Start node application service in background if provided
 if [[ -f /etc/lab-node/service.sh ]]; then
   echo "[entrypoint] Starting /etc/lab-node/service.sh"
-  # The node token is for the agent only.
-  env -u AGENT_TOKEN bash /etc/lab-node/service.sh &
+  # The node token is for the agent only; services read the saved login from its file.
+  env -u AGENT_TOKEN -u LAB_OPS_LOGIN -u DB_LOGIN bash /etc/lab-node/service.sh &
   sleep 0.2
 fi
 
 # 4. Run anonymized state push-agent in foreground
-exec python3 /usr/local/bin/lab-agent.py
+exec env -u LAB_OPS_LOGIN -u DB_LOGIN -u DB_APP_LOGIN -u DB_BACKUP_LOGIN \
+  python3 /usr/local/bin/lab-agent.py

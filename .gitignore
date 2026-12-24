@@ -17,6 +17,7 @@ frontend/dist/
 *.sqlite
 *.sqlite3
 .env
+.lab-keys/
 .env.*
 !.env.example
 

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import os
 import signal
 import sys
 import threading
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 
@@ -29,14 +32,26 @@ def bytes_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def http_get_json(url: str, *, timeout_sec: float = 3.0) -> tuple[int, dict[str, Any]]:
+def saved_login() -> str | None:
+    """Read the saved `user:secret` pair of this node; None when there is no such file."""
+    path = os.environ.get("DB_LOGIN_FILE")
+    if not path:
+        return None
+    try:
+        return Path(path).read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def http_get_json(
+    url: str, *, timeout_sec: float = 3.0, login: str | None = None
+) -> tuple[int, dict[str, Any]]:
     """Perform a direct HTTP GET (ignoring proxy env vars) and parse a JSON object."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    request = urllib.request.Request(
-        url,
-        headers={"Accept": "application/json", "Connection": "close"},
-        method="GET",
-    )
+    headers = {"Accept": "application/json", "Connection": "close"}
+    if login is not None:
+        headers["Authorization"] = "Basic " + base64.b64encode(login.encode()).decode("ascii")
+    request = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with opener.open(request, timeout=timeout_sec) as response:
             status = int(response.status)

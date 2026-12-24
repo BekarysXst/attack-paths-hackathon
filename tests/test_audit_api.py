@@ -929,7 +929,7 @@ def test_snapshot_list_is_light(
         assert "facts" not in item
         assert item["id"] == report["snapshot_id"]
         assert item["facts_count"] == len(report["snapshot"]["facts"])
-        assert item["found_confirmed_count"] == 3
+        assert item["found_confirmed_count"] == 4
         assert item["mode"] == "lab" and item["target_node"] == "db"
 
 

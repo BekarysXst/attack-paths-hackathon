@@ -166,6 +166,21 @@ baseline_declarative_facts:
       target_port: 5432
       target_access_level: "any"
       scope: "app->db:5432"
+  - id: "seed-cred-bak-db"
+    fact_type: "stored_credential"
+    node_id: "bak"
+    target_node_id: "db"
+    subject: "Сохранённый доступ резервного копирования bak -> db:5432"
+    source: "manual"
+    is_simulation: false
+    author: "lab-owner"
+    rationale: "Служба резервного копирования хранит на bak логин, которым снимает полную копию базы db:5432"
+    attributes:
+      cred_id: "cred-bak-db-dump"
+      target_service: "db"
+      target_port: 5432
+      target_access_level: "any"
+      scope: "bak->db:5432"
   - id: "seed-pwd-dev-bak"
     fact_type: "password_reuse"
     node_id: "dev"
