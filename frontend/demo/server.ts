@@ -773,7 +773,7 @@ class DemoServer {
 
   handle(method: string, url: URL, headers: Headers, body: never): unknown {
     this.tick();
-    const operator = headers.get("X-Role") === "operator" && !!headers.get("X-Operator-Code");
+    const operator = headers.get("X-Role") === "operator";
     const parts = url.pathname.replace(/^\/api\/v1\//, "").split("/").map(decodeURIComponent);
     const [section, id, extra] = parts;
     const query = url.searchParams;
