@@ -196,7 +196,6 @@ main.sheet { position: fixed; z-index: 2; inset: 74px 0 0; padding: 10px 28px 28
 .table th { text-align: left; color: var(--text-3); font-weight: 600; }
 .table th, .table td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
 .table .num { text-align: right; font-variant-numeric: tabular-nums; }
-.row-on { background: var(--accent-soft); }
 
 .input { min-height: 42px; padding: 4px 10px; border: 1.5px solid #a49cc0; border-radius: 12px; background: var(--surface); font-size: 15px; max-width: 100%; }
 .form { display: grid; gap: 12px; }
@@ -254,15 +253,8 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 600; paddi
 .path-list .step-mark { position: absolute; left: 0; top: 4px; width: 14px; height: 14px; overflow: hidden; color: transparent; background: #fff; border: 4px solid var(--c); }
 .path-list .step:not(:last-child)::after { content: ""; position: absolute; left: 5px; top: 18px; bottom: -4px; width: 4px; background: var(--c); opacity: 0.35; }
 
-.path-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-.path-tab { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 4px 12px; border: 1.5px solid var(--line); border-radius: 14px; background: var(--surface); font-weight: 700; font-size: 15px; text-align: left; }
-.path-tab small { font-size: 14px; font-weight: 400; color: var(--text-3); }
-.path-tab:hover { border-color: var(--danger); }
-.path-tab[aria-pressed="true"] { border-color: var(--danger); background: var(--danger-soft); }
 
 .path-story { display: grid; gap: 8px; }
-.path-story-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.path-story-head h2 { margin-right: auto; font-size: 18px; }
 .tentative { --danger: #8a4b00; --danger-soft: #fff6e2; }
 .missing { color: var(--warn); font-weight: 600; }
 
@@ -302,19 +294,11 @@ button.node:hover { border-color: var(--accent); }
 .carry-label { position: absolute; transform: translate(-50%, -50%); display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--accent); border-radius: 4px; background: var(--surface); color: var(--accent-dark); font-size: 14px; white-space: nowrap; }
 
 /* Что сделать */
-.panel-action h2 { font-size: 20px; }
-.todo { display: grid; gap: 8px; }
-.todo li { display: grid; gap: 2px; padding: 8px 12px; border-left: 4px solid var(--line); font-size: 15px; }
-.todo-first { border-left-color: var(--accent) !important; background: var(--accent-soft); }
-.todo-first strong { font-size: 18px; line-height: 1.25; }
-.todo-order { font-size: 14px; font-weight: 600; color: var(--text-3); }
-.todo .tag { justify-self: start; }
 .forecast { display: grid; gap: 6px; }
 .forecast div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; border-top: 1px solid var(--line-soft); padding-top: 6px; }
 .forecast dd { font-weight: 700; font-size: 18px; white-space: nowrap; }
 
 /* План */
-.plan-grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 12px; }
 .measures { display: grid; gap: 12px; }
 .measure { display: grid; gap: 10px; }
 .measure header { display: flex; gap: 12px; align-items: start; }
@@ -349,9 +333,7 @@ button.node:hover { border-color: var(--accent); }
 #whatif .check input::after { content: ""; position: absolute; left: 4px; top: 4px; width: 26px; height: 26px; border-radius: 50%; background: linear-gradient(#fff, #e9e4f6); box-shadow: 0 4px 8px #1f1b2e55; transition: left 0.25s cubic-bezier(0.3, 1.7, 0.5, 1); }
 #whatif .check input:checked { background: #0fae6b; }
 #whatif .check input:checked::after { left: 30px; }
-.whatif-result, .whatif-path { display: grid; gap: 10px; align-content: start; min-width: 0; }
-.whatif-path { margin-top: 10px; }
-.whatif-path .diagram { height: 300px; }
+.whatif-result { display: grid; gap: 10px; align-content: start; min-width: 0; }
 .is-loading { opacity: 0.6; }
 
 /* Что если */
@@ -393,8 +375,6 @@ button.node:hover { border-color: var(--accent); }
 .seg button { height: 48px; padding: 0 28px; border: 0; border-radius: 24px; background: none; font-weight: 800; font-size: 18px; }
 .seg button[aria-pressed="true"] { color: #fff; background: linear-gradient(#3a3454, #1f1b2e); box-shadow: inset 0 1px 0 #ffffff40, 0 5px 10px -3px #1f1b2e88; }
 .changes-panel { display: grid; gap: 10px; }
-.path-group { display: grid; gap: 4px; }
-.path-group .steps { margin: 6px 0 10px; grid-template-columns: 1fr; }
 
 /* Факты */
 .origin-summary { display: flex; gap: 28px; flex-wrap: wrap; margin-top: 6px; }
@@ -439,7 +419,7 @@ button.node:hover { border-color: var(--accent); }
 /* В боковой панели всё идёт одной колонкой. */
 .side .panel { display: grid; gap: 10px; align-content: start; }
 .side .panel > .path-list { margin-top: 0; }
-.side .plan-grid, .side .foresight-grid, .side .question-form, .side .round-grid, .side .whatif, .side .half-grid, .side .weaknesses, .side .intro-steps { grid-template-columns: minmax(0, 1fr); }
+.side .foresight-grid, .side .question-form, .side .whatif, .side .weaknesses, .side .intro-steps { grid-template-columns: minmax(0, 1fr); }
 
 @media (min-width: 1500px) { .topbar { left: 24px; right: 24px; gap: 20px; } .tabs a { padding: 0 18px; font-size: 16px; } }
 @media (max-width: 1499px) { .brand span { display: none; } }
