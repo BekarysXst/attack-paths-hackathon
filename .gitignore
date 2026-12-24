@@ -10,6 +10,7 @@ venv/
 # Node / Frontend
 frontend/node_modules/
 frontend/dist/
+frontend/demo/dist/
 *.log
 
 # Local DB & runtime artifacts
