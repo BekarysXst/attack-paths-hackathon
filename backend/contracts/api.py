@@ -300,6 +300,10 @@ class ProbeTarget(StrictModel):
     node_id: str
     port: int = Field(ge=1, le=65535)
     service: str = Field(min_length=1, max_length=64)
+    addresses: dict[str, str] = Field(
+        default_factory=dict,
+        description="Адреса соседа по его отчёту в общих сетях, где слушает этот порт",
+    )
 
 
 class AgentReportAckResponse(StrictModel):

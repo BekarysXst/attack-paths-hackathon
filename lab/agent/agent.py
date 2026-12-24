@@ -1429,6 +1429,50 @@ def normalize_probe_targets(
     return targets
 
 
+def app_addresses(
+    app_networks: dict[str, ipaddress.IPv4Network],
+    local_ipv4s: Sequence[tuple[str, ipaddress.IPv4Address]],
+) -> dict[str, str]:
+    """Own address in every application network, also in one connected after the start."""
+    found: dict[str, str] = {}
+    for net_id, cidr in app_networks.items():
+        for _, addr in local_ipv4s:
+            if addr in cidr:
+                found.setdefault(net_id, str(addr))
+    return found
+
+
+def with_reported_addresses(
+    inventory: dict[str, Any], raw_targets: Iterable[Any]
+) -> dict[str, Any]:
+    """Inventory copy where a peer has the addresses it reported itself.
+
+    A node connected to one more network has no address there in the inventory. Only addresses
+    inside the lab application networks are taken, so probes never leave the lab.
+    """
+    app_networks, _ = _extract_networks(inventory)
+    reported: dict[str, dict[str, str]] = {}
+    for item in raw_targets:
+        addresses = item.get("addresses") if isinstance(item, dict) else None
+        if not isinstance(addresses, dict):
+            continue
+        for net_id, raw in addresses.items():
+            try:
+                inside = ipaddress.IPv4Address(raw) in app_networks[net_id]
+            except (KeyError, ValueError):
+                continue
+            if inside:
+                reported.setdefault(str(item.get("node_id")), {})[net_id] = str(raw)
+    nodes = []
+    for node in inventory.get("nodes", []):
+        extra = reported.get(str(node.get("id"))) if isinstance(node, dict) else None
+        if extra:
+            known = node.get("addresses")
+            node = {**node, "addresses": {**(known if isinstance(known, dict) else {}), **extra}}
+        nodes.append(node)
+    return {**inventory, "nodes": nodes}
+
+
 def build_probe_plan(
     node_id: str,
     inventory: dict[str, Any],
@@ -1690,6 +1734,14 @@ class NodeCollector:
         self.lab_keys_dir = lab_keys_dir
         self.sshd = SshdState()
         self.rejected = RejectedKeyLog()
+        self.raw_targets: list[Any] = []
+
+    def accept_targets(self, raw_targets: list[Any]) -> list[ProbeKey]:
+        """Remember what the backend asks to probe, with the addresses peers reported."""
+        self.raw_targets = raw_targets
+        inventory = _load_inventory(self.inventory_path)
+        node_id, _ = _resolve_node_identity(inventory)
+        return normalize_probe_targets(raw_targets, inventory, node_id)
 
     def signature(self) -> tuple[Any, ...]:
         """Fingerprint of everything a report depends on, cheap enough for every second."""
@@ -1714,12 +1766,13 @@ class NodeCollector:
         local_ipv4s = _get_local_ipv4_interfaces()
         accounts = read_local_accounts()
 
-        self.sshd = query_sshd(accounts, _lab_connections(inventory, app_networks, local_ipv4s))
+        reachable = with_reported_addresses(inventory, self.raw_targets)
+        self.sshd = query_sshd(accounts, _lab_connections(reachable, app_networks, local_ipv4s))
         ssh_ports = frozenset(self.sshd.config_ports if self.sshd.running else ())
         listening_services, raw_listeners = collect_listening_services(
             local_ipv4s, app_networks, mgmt_network, ssh_ports
         )
-        plan = build_probe_plan(node_id, inventory, app_networks, local_ipv4s, targets)
+        plan = build_probe_plan(node_id, reachable, app_networks, local_ipv4s, targets)
         mgmt_isolation_ok, mgmt_isolation_notes = check_mgmt_isolation(
             node_id, local_ipv4s, app_networks, mgmt_network, inventory, raw_listeners
         )
@@ -1728,6 +1781,7 @@ class NodeCollector:
             "node_id": node_id,
             "agent_id": agent_id,
             "reported_at": reported_at.isoformat(),
+            "app_addresses": app_addresses(app_networks, local_ipv4s),
             "listening_services": listening_services,
             "sshd_config": sshd_report(self.sshd, raw_listeners),
             "authorized_keys": collect_authorized_keys(
@@ -2150,7 +2204,7 @@ def main(argv: list[str] | None = None) -> int:
         interval_sec=interval_sec,
         sleep=stop.wait,
         should_stop=stop.is_set,
-        normalize=lambda raw: normalize_probe_targets(raw, inventory, node_id),
+        normalize=collector.accept_targets,
     ).run()
     return 0
 

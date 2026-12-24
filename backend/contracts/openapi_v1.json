@@ -212,6 +212,16 @@
             "title": "Agent Id",
             "type": "string"
           },
+          "app_addresses": {
+            "additionalProperties": {
+              "format": "ipv4",
+              "type": "string"
+            },
+            "description": "Адрес узла в каждой прикладной сети, к которой он сейчас подключён",
+            "maxProperties": 16,
+            "title": "App Addresses",
+            "type": "object"
+          },
           "authorized_keys": {
             "items": {
               "$ref": "#/components/schemas/AuthorizedKeyReport"
@@ -3255,6 +3265,14 @@
         "additionalProperties": false,
         "description": "Peer port the agent should include in reachability probes.",
         "properties": {
+          "addresses": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Адреса соседа по его отчёту в общих сетях, где слушает этот порт",
+            "title": "Addresses",
+            "type": "object"
+          },
           "node_id": {
             "title": "Node Id",
             "type": "string"

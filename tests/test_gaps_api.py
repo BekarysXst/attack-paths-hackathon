@@ -415,3 +415,29 @@ def test_correction_keeps_the_category(tmp_path: Path) -> None:
         assert client.post("/api/v1/facts", json=other, headers=OPERATOR_HEADERS).status_code == 422
         same = {**FACT, "supersedes_fact_id": old}
         assert client.post("/api/v1/facts", json=same, headers=OPERATOR_HEADERS).status_code == 200
+
+
+# --------------------------------------------------------------- a node in one more network
+
+
+def test_neighbours_probe_a_node_connected_to_a_new_network(
+    tmp_path: Path, inv: InventoryConfig
+) -> None:
+    """`docker network connect` gives db an address that the inventory does not have."""
+    with _lab(tmp_path) as (client, _):
+        ssh = {"port": 22, "service": "ssh", "bind_address": "0.0.0.0", "zones": ["core", "user"]}
+        db = {
+            **_node_report(inv, "db"),
+            "listening_services": [ssh],
+            "app_addresses": {"user": "172.29.0.2", "core": "172.30.0.16", "mgmt": "172.28.0.16"},
+        }
+        client.post(REPORTS, json=_node_report(inv, "ws"))
+        assert client.post(REPORTS, json=db).status_code == 200
+        ack = client.post(REPORTS, json=_node_report(inv, "ws")).json()
+        (target,) = [t for t in ack["probe_targets"] if t["node_id"] == "db"]
+        assert (target["port"], target["addresses"]) == (22, {"user": "172.29.0.2"})
+        assert ack["report_now"] is True
+        foreign = {**db, "reported_at": utc_now().isoformat(), "app_addresses": {"user": "8.8.8.8"}}
+        client.post(REPORTS, json=foreign)
+        ack = client.post(REPORTS, json=_node_report(inv, "ws")).json()
+        assert all(t["addresses"] == {} for t in ack["probe_targets"]), "only lab addresses"

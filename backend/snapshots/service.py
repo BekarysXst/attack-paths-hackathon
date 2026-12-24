@@ -6,6 +6,7 @@ import uuid
 from collections import Counter
 from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
+from ipaddress import IPv4Network
 
 from backend.contracts import (
     AgentNodeReport,
@@ -144,17 +145,21 @@ def build_probe_targets(
     node_map = inventory.node_map()
     model_nets = {net.id for net in inventory.networks if net.included_in_model}
     own_nets = set(node_map[node_id].app_networks) & model_nets
+    if node_id in latest_reports:
+        own_nets |= set(latest_reports[node_id].report.app_addresses)
     targets: dict[tuple[str, int], str] = {}
+    shared: dict[tuple[str, int], set[str]] = {}
     for peer_id, stored in latest_reports.items():
         if peer_id == node_id or peer_id not in node_map:
             continue
         for fact in _agent_report_to_facts(stored.report, fresh=True):
             if fact.fact_type != FactType.OPEN_PORT:
                 continue
-            if own_nets & set(fact.attributes["zones"]):
-                targets.setdefault(
-                    (peer_id, int(fact.attributes["port"])), str(fact.attributes["service"])
-                )
+            common = own_nets & set(fact.attributes["zones"])
+            if common:
+                key = (peer_id, int(fact.attributes["port"]))
+                targets.setdefault(key, str(fact.attributes["service"]))
+                shared.setdefault(key, set()).update(common)
     needed = {(f.to_node, f.port) for op in inventory.working_operations for f in op.required_flows}
 
     def order(target: tuple[tuple[str, int], str]) -> tuple[int, str, int]:
@@ -169,16 +174,23 @@ def build_probe_targets(
     for (peer, port), service in sorted(targets.items(), key=order):
         taken[peer] += 1
         chosen = first if taken[peer] <= share else rest
-        chosen.append(ProbeTarget(node_id=peer, port=port, service=service))
+        known = latest_reports[peer].report.app_addresses
+        addresses = {net: str(known[net]) for net in sorted(shared[peer, port]) if net in known}
+        chosen.append(ProbeTarget(node_id=peer, port=port, service=service, addresses=addresses))
     return (first + rest)[:_MAX_PROBE_TARGETS]
 
 
 def _drop_unknown_places(report: AgentNodeReport, inventory: InventoryConfig) -> AgentNodeReport:
     """Ignore zones, networks and peers outside the inventory: the lab has fixed borders."""
     node_ids = {n.id for n in inventory.nodes}
-    nets = {net.id for net in inventory.networks if net.included_in_model}
+    nets = {net.id: IPv4Network(net.cidr) for net in inventory.networks if net.included_in_model}
     return report.model_copy(
         update={
+            "app_addresses": {
+                net: address
+                for net, address in report.app_addresses.items()
+                if net in nets and address in nets[net]
+            },
             "listening_services": [
                 svc.model_copy(update={"zones": [z for z in svc.zones if z in nets]})
                 for svc in report.listening_services

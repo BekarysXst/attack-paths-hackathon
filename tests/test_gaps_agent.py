@@ -20,6 +20,7 @@ from test_agent import (
     LISTENER,
     _account,
     _fake_run,
+    _inventory,
     _keygen,
     _patch_sshd,
     _sshd_t,
@@ -50,6 +51,22 @@ def _public_line(comment: str = "x") -> str:
 def _found_keys(tmp_path: Path, account: Any, labels: Path | None = None) -> dict[str, Any]:
     items = agent.collect_public_key_identities(labels or tmp_path / "none", [account])
     return {item["key_id"]: item for item in items}
+
+
+def test_a_peer_is_probed_at_the_address_it_reported() -> None:
+    inventory = _inventory()
+    nets, _ = agent._extract_networks(inventory)
+    raw = [
+        {"node_id": "db", "port": 22, "service": "ssh", "addresses": {"user": "172.29.0.2"}},
+        {"node_id": "bak", "port": 22, "service": "ssh", "addresses": {"user": "8.8.8.8", "x": 1}},
+    ]
+    targets = agent.normalize_probe_targets(raw, inventory, "ws")
+    merged = agent.with_reported_addresses(inventory, raw)
+    plan = agent.build_probe_plan("ws", merged, nets, [], targets)
+    assert ("user", "db", "172.29.0.2", 22, "ssh") in plan
+    assert "8.8.8.8" not in {ip for _, _, ip, _, _ in plan}, "probes never leave the lab"
+    before = agent.build_probe_plan("ws", inventory, nets, [], targets)
+    assert not [p for p in before if p[1] == "db"], "the inventory has no such address"
 
 
 @needs_ssh_keygen

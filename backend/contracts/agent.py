@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from ipaddress import IPv4Address
 from typing import Literal
 
 from pydantic import Field, IPvAnyAddress, field_validator, model_validator
@@ -124,6 +125,11 @@ class AgentNodeReport(StrictModel):
     node_id: str = Field(min_length=1, max_length=64)
     agent_id: str = Field(min_length=1, max_length=64)
     reported_at: datetime
+    app_addresses: dict[str, IPv4Address] = Field(
+        default_factory=dict,
+        max_length=16,
+        description="Адрес узла в каждой прикладной сети, к которой он сейчас подключён",
+    )
     listening_services: list[ListeningServiceReport] = Field(default_factory=list)
     sshd_config: SshdEffectiveConfigReport | None = None
     authorized_keys: list[AuthorizedKeyReport] = Field(default_factory=list)

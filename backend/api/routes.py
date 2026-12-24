@@ -190,10 +190,14 @@ def _report_for(state: AppState, snapshot: Snapshot) -> Report:
 def _has_new_probe_targets(
     state: AppState, report: AgentNodeReport, targets: list[ProbeTarget]
 ) -> bool:
-    """True once per new port: the node should probe it now, not one interval later."""
-    probed = {(p.target_node, p.port) for p in report.peer_reachability}
+    """True once per new port or network: the node should probe it now, not one interval later."""
+    probed = {
+        (p.target_node, p.port, net) for p in report.peer_reachability for net in (p.network, "")
+    }
     hinted = state.hinted_probes.setdefault(report.node_id, set())
-    fresh = {(t.node_id, t.port) for t in targets} - probed - hinted
+    fresh = (
+        {(t.node_id, t.port, net) for t in targets for net in t.addresses or [""]} - probed - hinted
+    )
     hinted |= fresh
     return bool(fresh)
 

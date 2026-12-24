@@ -47,7 +47,7 @@ class AppState:
     reports_arrived: threading.Condition = field(default_factory=threading.Condition)
     reports_version: int = 0
     waiting_checks: dict[str, datetime] = field(default_factory=dict)
-    hinted_probes: dict[str, set[tuple[str, int]]] = field(default_factory=dict)
+    hinted_probes: dict[str, set[tuple[str, int, str]]] = field(default_factory=dict)
     last_auto_check_at: float | None = None
     last_auto_trigger: object = None
     live: LiveTracker = field(init=False)
