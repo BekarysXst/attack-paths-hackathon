@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -21,6 +21,7 @@ from backend.contracts.api import (
 from backend.contracts.common import (
     AccessLevel,
     FactSource,
+    FactStatus,
     FactType,
     SnapshotCompleteness,
 )
@@ -177,6 +178,15 @@ class _Builder:
 
 def _add(*new: Fact) -> Callable[[list[Fact]], list[Fact]]:
     return lambda facts: [*facts, *new]
+
+
+def _credential_service(fact: Fact) -> str:
+    return text_attr(fact, "target_service", "ssh").lower()
+
+
+def _service_name(index: FactsIndex, node: str, port: int) -> str:
+    service = index.services[(node, port)]
+    return "ssh" if service.is_ssh else service.service
 
 
 def _allow_passwords(node: str) -> Callable[[list[Fact]], list[Fact]]:
@@ -357,7 +367,7 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
         (
             f.node_id,
             f.target_node_id or text_attr(f, "target_node"),
-            text_attr(f, "target_service", "ssh").lower(),
+            _credential_service(f),
         )
         for f in index.stored_credentials
     }
@@ -365,7 +375,7 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
     for (target, port), service in sorted(index.services.items()):
         if not service.zones:
             continue
-        name = "ssh" if service.is_ssh else service.service
+        name = _service_name(index, target, port)
         if name in ("ssh", "db"):
             for source in nodes:
                 if source in (target,) or (source, target, name) in saved:
@@ -448,6 +458,37 @@ def _evaluate(
     )
 
 
+class _Trial:
+    """Recalculates the model for altered facts and keeps only what is new."""
+
+    def __init__(
+        self, inventory: InventoryConfig, weights: WeightsConfig, snapshot: Snapshot
+    ) -> None:
+        self._args = (inventory, weights, snapshot)
+        self.base = _evaluate(*self._args, snapshot.facts)
+        self._known = {p.id for p in self.base.confirmed_paths}
+        self._known_conditional = {p.id for p in self.base.conditional_paths}
+        self._moves = self._moves_of(snapshot.facts)
+
+    def _moves_of(self, facts: Sequence[Fact]) -> tuple[frozenset[str], frozenset[object]]:
+        """Everything the search depends on: usable moves and who holds which key or password."""
+        graph = build_attack_graph(build_index(self._args[0], facts))
+        return (
+            frozenset(e.key for e in graph.edges),
+            frozenset((t, h.node_id, h.needs_admin) for t, hs in graph.holders.items() for h in hs),
+        )
+
+    def fresh(self, facts: Sequence[Fact]) -> tuple[list[AttackPath], list[AttackPath]]:
+        """New confirmed and new conditional paths, easiest first."""
+        if self._moves_of(facts) == self._moves:
+            return [], []  # the same moves give the same paths: no need to search again
+        after = _evaluate(*self._args, facts)
+        return (
+            [p for p in after.confirmed_paths if p.id not in self._known],
+            [p for p in after.conditional_paths if p.id not in self._known_conditional],
+        )
+
+
 def _is_open(inventory: InventoryConfig, goal_id: str, facts: Sequence[Fact]) -> bool:
     """Cheap yes/no answer, without listing the paths."""
     goal = inventory.goal_map()[goal_id]
@@ -469,9 +510,8 @@ def paths_after_change(
     change = next((c for c in list_changes(inventory, snapshot) if c.id == change_id), None)
     if change is None:
         return None
-    before = {p.id for p in _evaluate(inventory, weights, snapshot, snapshot.facts).confirmed_paths}
-    after = _evaluate(inventory, weights, snapshot, change.apply(list(snapshot.facts)))
-    return [p for p in after.confirmed_paths if p.id not in before][:PATHS_SHOWN]
+    trial = _Trial(inventory, weights, snapshot)
+    return trial.fresh(change.apply(list(snapshot.facts)))[0][:PATHS_SHOWN]
 
 
 def foresee(
@@ -482,9 +522,9 @@ def foresee(
     measures: Sequence[RemediationMeasureSpec] = (),
 ) -> ForesightResponse:
     """Try every single change and tell which ones open a new path to the goal."""
-    base = _evaluate(inventory, weights, snapshot, snapshot.facts)
+    trial = _Trial(inventory, weights, snapshot)
+    base = trial.base
     known = {p.id for p in base.confirmed_paths}
-    known_conditional = {p.id for p in base.conditional_paths}
     # A missing node hides facts: then "nothing new" is not an answer, only "opens" is.
     reliable = (
         snapshot.completeness == SnapshotCompleteness.COMPLETE
@@ -496,9 +536,7 @@ def foresee(
     crossed: Counter[str] = Counter()
     ends = {inventory.lab.start.node_id, snapshot.target_node}
     for change in changes:
-        after = _evaluate(inventory, weights, snapshot, change.apply(list(snapshot.facts)))
-        fresh = [p for p in after.confirmed_paths if p.id not in known]
-        maybe = [p for p in after.conditional_paths if p.id not in known_conditional]
+        fresh, maybe = trial.fresh(change.apply(list(snapshot.facts)))
         verdict: Literal["opens", "unclear", "safe"] = (
             "opens" if fresh else "unclear" if maybe or not reliable else "safe"
         )
@@ -558,36 +596,144 @@ def foresee(
     )
 
 
-def _route(path: AttackPath) -> tuple[tuple[str, str, str, str | None], ...]:
-    """What a person sees in a path. Key fingerprints are left out: a new key has a new one."""
-    return tuple((a.action_id, a.from_node, a.to_node, a.carried_from_node) for a in path.actions)
+def _current(facts: Iterable[Fact]) -> list[Fact]:
+    return [f for f in facts if f.status == FactStatus.ACTIVE and f.fresh]
+
+
+def _as_made(
+    change: Change, before: Snapshot, after: Snapshot, old: FactsIndex, new: FactsIndex
+) -> list[Fact] | None:
+    """The state before with this change as it was really made; None when nobody made it.
+
+    A prediction cannot know the fingerprint of a future key or the name of a password group, so
+    for such changes the real facts are taken, but only those this change consists of.
+    """
+    node, other, details = change.node_id, change.other_node_id, change.id.split(".")[2:]
+    seen = {f.id: f.attributes for f in _current(before.facts)}
+    added = [f for f in _current(after.facts) if seen.get(f.id) != f.attributes]
+
+    def real(*facts: Fact) -> list[Fact] | None:
+        return [*before.facts, *facts] if facts else None
+
+    if change.kind == "grant_key":
+        held = {k for k, holders in new.key_holders.items() if any(h[0] == other for h in holders)}
+        trusts = [
+            f
+            for f in added
+            if f.fact_type == FactType.SSH_KEY_TRUST
+            and f.node_id == node
+            and text_attr(f, "target_user", DEFAULT_USER) == details[1]
+            and text_attr(f, "key_id") in held
+        ]
+        keys = {text_attr(f, "key_id") for f in trusts}
+        brought = [
+            f
+            for f in added
+            if f.fact_type == FactType.SSH_KEY_IDENTITY
+            and f.node_id == other
+            and text_attr(f, "key_id") in keys
+        ]
+        return real(*trusts, *brought) if trusts else None
+    if change.kind == "same_password":
+        groups = [
+            f
+            for f in added
+            if f.fact_type == FactType.PASSWORD_REUSE
+            and {node, other} <= set(group_nodes_of(f, new.nodes))
+        ]
+        users = {text_attr(f, "target_user") for f in groups}
+        accounts = [
+            f
+            for f in added
+            if f.fact_type == FactType.LOCAL_ACCOUNT
+            and f.node_id in (node, other)
+            and text_attr(f, "user") in users
+        ]
+        return real(*groups, *accounts) if groups else None
+    if change.kind == "save_access":
+        return real(
+            *(
+                f
+                for f in added
+                if f.fact_type == FactType.STORED_CREDENTIAL
+                and (f.node_id, f.target_node_id or text_attr(f, "target_node")) == (node, other)
+                and _credential_service(f) == _service_name(old, str(other), int(details[1]))
+            )
+        )
+    if change.kind == "vulnerable_service":
+        holes = [f for f in added if f.fact_type == FactType.SIMULATED_VULN and f.node_id == node]
+        if details[0] != "new":
+            return real(*(f for f in holes if credential_port(f, "http") == int(details[0])))
+        ports = {credential_port(f, "http") for f in holes}
+        ports = {p for p in ports if (node, p) in new.services and (node, p) not in old.services}
+        return real(
+            *(f for f in holes if credential_port(f, "http") in ports),
+            *(
+                f
+                for f in added
+                if f.attributes.get("port") in ports
+                and (
+                    (f.fact_type == FactType.OPEN_PORT and f.node_id == node)
+                    or (f.fact_type == FactType.NETWORK_REACHABILITY and f.target_node_id == node)
+                )
+            ),
+        )
+
+    def holds(index: FactsIndex) -> bool:
+        if change.kind == "copy_key":
+            return any(
+                _digest(key_id) == details[0] and holder == node and not needs_admin
+                for key_id, holders in index.key_holders.items()
+                for holder, needs_admin, _ in holders
+            )
+        if change.kind == "join_network":
+            return details[0] in index.networks_of(node)
+        ssh = [s for (n, _), s in index.services.items() if n == node and s.is_ssh]
+        if change.kind == "allow_password":
+            return any(s.password_authentication for s in ssh)
+        return any(details[0] in s.zones for s in ssh)
+
+    return change.apply(list(before.facts)) if holds(new) and not holds(old) else None
 
 
 def find_foreseen(
     *,
     inventory: InventoryConfig,
     weights: WeightsConfig,
-    snapshot: Snapshot,
-    paths: Sequence[AttackPath],
-) -> tuple[Change | None, int, int]:
-    """Find the imagined change whose new paths include every given one, and count the list.
+    before: Snapshot,
+    after: Snapshot,
+    new_path_ids: Collection[str],
+) -> tuple[list[Change], int, int]:
+    """Find the listed changes that were really made and explain every new path, count the list.
 
-    `snapshot` is the state before the real change, so the answer could not be fitted to it.
+    The list is built from `before` alone, so it could not be fitted to the answer. Each new path
+    must follow from one listed change by itself; a path that needs two changes at once does not.
     """
-    known = {p.id for p in _evaluate(inventory, weights, snapshot, snapshot.facts).confirmed_paths}
-    wanted = {_route(p) for p in paths}
-    changes = list_changes(inventory, snapshot)
-    opening = 0
-    best: tuple[int, str, Change] | None = None
-    for change in changes:
-        after = _evaluate(inventory, weights, snapshot, change.apply(list(snapshot.facts)))
-        fresh = {_route(p) for p in after.confirmed_paths if p.id not in known}
-        opening += bool(fresh)
-        if wanted and wanted <= fresh:
-            rank = (len(fresh - wanted), change.id, change)
-            if best is None or rank[:2] < best[:2]:
-                best = rank
-    return (best[2] if best else None), len(changes), opening
+    changes = list_changes(inventory, before)
+    trial = _Trial(inventory, weights, before)
+    opened = {c.id: trial.fresh(c.apply(list(before.facts)))[0] for c in changes}
+    opening = [c for c in changes if opened[c.id]]
+    old, new = build_index(inventory, before.facts), build_index(inventory, after.facts)
+    left = set(new_path_ids)
+    explained: list[tuple[set[str], Change]] = []
+    for change in opening:
+        made = _as_made(change, before, after, old, new) if left else None
+        if made is None:
+            continue
+        routes = {frozenset(p.nodes_involved) for p in opened[change.id]}
+        real = trial.fresh(made)[0]
+        ids = {p.id for p in real if frozenset(p.nodes_involved) in routes} & left
+        if ids:
+            explained.append((ids, change))
+    chosen: list[Change] = []
+    while left:
+        useful = [e for e in explained if e[0] & left]
+        if not useful:
+            return [], len(changes), len(opening)
+        ids, change = max(useful, key=lambda e: len(e[0] & left))
+        chosen.append(change)
+        left -= ids
+    return chosen, len(changes), len(opening)
 
 
 __all__ = ["Change", "find_foreseen", "foresee", "list_changes", "paths_after_change"]

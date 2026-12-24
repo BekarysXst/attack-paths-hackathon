@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -93,53 +95,6 @@ def _paths(snapshot: Snapshot, facts: list[Fact] | None = None) -> list[AttackPa
         facts=snapshot.facts if facts is None else facts,
         goal_id=snapshot.goal_id,
     ).confirmed_paths
-
-
-def test_real_change_is_found_in_the_list_made_before_it() -> None:
-    before, after = _real("stand_before_web_core"), _real("stand_after_web_core")
-    change, checked, opening = find_foreseen(
-        inventory=INVENTORY, weights=WEIGHTS, snapshot=before, paths=_paths(after)
-    )
-    assert change is not None and change.id == "join_network.web.core"
-    assert checked > opening > 0
-
-
-def test_a_brand_new_key_still_matches_its_prediction(closed: Snapshot) -> None:
-    """The jury makes its own key: the fingerprint is unknown beforehand, the route is not."""
-    fresh = [
-        Fact(
-            id=f"jury-{kind.value}",
-            fact_type=kind,
-            node_id=node,
-            subject="ключ жюри",
-            rationale="проверка",
-            attributes={"key_id": "SHA256:made-by-the-jury", "from_restrictions": []}
-            | ({"target_user": "ops"} if kind == FactType.SSH_KEY_TRUST else {"user": "ops"}),
-            source=FactSource.AUTO,
-            observed_at=closed.completed_at,
-        )
-        for kind, node in ((FactType.SSH_KEY_IDENTITY, "dev"), (FactType.SSH_KEY_TRUST, "bak"))
-    ]
-    opened = _paths(closed, [*closed.facts, *fresh])
-    assert opened
-    change, _, _ = find_foreseen(
-        inventory=INVENTORY, weights=WEIGHTS, snapshot=closed, paths=opened
-    )
-    assert change is not None and change.id == "grant_key.bak.dev.ops"
-
-
-def test_nothing_is_claimed_without_a_match(closed: Snapshot) -> None:
-    none, checked, opening = find_foreseen(
-        inventory=INVENTORY, weights=WEIGHTS, snapshot=closed, paths=[]
-    )
-    assert none is None and checked > opening > 0
-    stranger = _paths(_real("stand_after_web_core"))[0]
-    odd = stranger.actions[0].model_copy(update={"action_id": "never_seen"})
-    foreign = stranger.model_copy(update={"actions": [odd, *stranger.actions[1:]]})
-    change, _, _ = find_foreseen(
-        inventory=INVENTORY, weights=WEIGHTS, snapshot=closed, paths=[foreign]
-    )
-    assert change is None
 
 
 def test_every_verdict_matches_a_full_recalculation(closed: Snapshot) -> None:
@@ -515,3 +470,196 @@ def test_nothing_is_invented_about_a_silent_node(closed: Snapshot) -> None:
     assert not {i for i in _ids(partial) if i.startswith("open_ssh.bak")}
     result = foresee(inventory=INVENTORY, weights=WEIGHTS, snapshot=partial)
     assert "safe" not in {i.verdict for i in result.items}
+
+
+# ------------------------------------------------------------------ "this path was in our forecast"
+
+
+def _foreseen(before: Snapshot, after: Snapshot) -> list[str]:
+    changes, checked, opening = find_foreseen(
+        inventory=INVENTORY,
+        weights=WEIGHTS,
+        before=before,
+        after=after,
+        new_path_ids=_path_ids(after) - _path_ids(before),
+    )
+    assert checked > opening > 0
+    return [c.id for c in changes]
+
+
+def test_real_change_is_found_in_the_list_made_before_it() -> None:
+    before, after = _real("stand_before_web_core"), _real("stand_after_web_core")
+    assert _foreseen(before, after) == ["join_network.web.core"]
+    assert _foreseen(before, before) == []
+
+
+@pytest.mark.parametrize("stand", sorted(STANDS))
+def test_every_dangerous_change_is_recognised_when_it_happens(stand: str) -> None:
+    JOINED.clear()
+    before = STANDS[stand]()
+    known = _path_ids(before)
+    missed = []
+    for change in list_changes(INVENTORY, before):
+        after = _made_for_real(before, change)
+        if _path_ids(after) - known:
+            found = _foreseen(before, after)
+            if found != [change.id]:
+                missed.append((change.id, found))
+    assert missed == []
+
+
+def _change_reports(snapshot: Snapshot, edit: Callable[[dict[str, Any]], None]) -> Snapshot:
+    JOINED.clear()
+    reports = {n: r.model_dump(mode="json") for n, r in _reports(snapshot).items()}
+    edit(reports)
+    return _collected(snapshot, {n: AgentNodeReport.model_validate(r) for n, r in reports.items()})
+
+
+def _bring(reports: dict[str, Any], node: str, key: str) -> None:
+    reports[node]["public_key_identities"].append(
+        {"user": "ops", "key_id": key, "origin": "ssh_dir"}
+    )
+
+
+def _trust(reports: dict[str, Any], node: str, user: str, key: str) -> None:
+    reports[node]["authorized_keys"].append({"target_user": user, "key_id": key})
+
+
+def _account(reports: dict[str, Any], node: str, user: str) -> None:
+    reports[node]["local_accounts"].append({"user": user, "pwd_login": "enabled"})
+
+
+JURY = "SHA256:made-by-the-jury"
+
+
+def test_a_brand_new_key_still_matches_its_prediction(closed: Snapshot) -> None:
+    """The jury makes its own key: the fingerprint is unknown beforehand, the route is not."""
+
+    def edit(reports: dict[str, Any]) -> None:
+        _bring(reports, "dev", JURY)
+        _trust(reports, "bak", "ops", JURY)
+
+    assert _foreseen(closed, _change_reports(closed, edit)) == ["grant_key.bak.dev.ops"]
+
+
+def test_another_account_is_not_the_one_we_listed(closed: Snapshot) -> None:
+    def edit(reports: dict[str, Any]) -> None:
+        _bring(reports, "dev", JURY)
+        _account(reports, "bak", "temp")
+        _trust(reports, "bak", "temp", JURY)
+
+    after = _change_reports(closed, edit)
+    assert _path_ids(after)
+    assert _foreseen(closed, after) == []
+
+    def both(reports: dict[str, Any]) -> None:
+        edit(reports)
+        _trust(reports, "bak", "ops", JURY)
+
+    assert _foreseen(closed, _change_reports(closed, both)) == []
+
+
+def test_two_changes_that_work_only_together_were_not_listed(closed: Snapshot) -> None:
+    """A key trusted on `web` and SSH started there: neither opens anything alone."""
+    saved = _manual(
+        closed,
+        FactType.STORED_CREDENTIAL,
+        "web",
+        "bak",
+        cred_id="web-bak",
+        target_service="ssh",
+        target_port=22,
+    )
+    before = closed.model_copy(update={"facts": [*closed.facts, saved]})
+
+    def edit(reports: dict[str, Any]) -> None:
+        _trust(reports, "web", "ops", _key_of(before, "ws"))
+        reports["web"]["listening_services"] = [
+            s for s in reports["web"]["listening_services"] if s["port"] != 8080
+        ]
+        reports["web"]["listening_services"].append(
+            {"port": 22, "service": "ssh", "bind_address": "0.0.0.0", "zones": ["user"]}
+        )
+        reports["web"]["sshd_config"] = {
+            "running": True,
+            "ports": [22],
+            "password_authentication": False,
+            "pubkey_authentication": True,
+            "permit_root_login": "no",
+        }
+
+    after = _change_reports(before, edit)
+    assert _path_ids(after) - _path_ids(before)
+    assert _foreseen(before, after) == []
+
+
+def _key_of(snapshot: Snapshot, node: str) -> str:
+    return next(
+        str(f.attributes["key_id"])
+        for f in snapshot.facts
+        if f.fact_type == FactType.SSH_KEY_IDENTITY and f.node_id == node
+    )
+
+
+def test_two_listed_changes_at_once_are_both_named(closed: Snapshot) -> None:
+    def edit(reports: dict[str, Any]) -> None:
+        _bring(reports, "dev", JURY)
+        _trust(reports, "bak", "ops", JURY)
+        _trust(reports, "bak", "ops", _key_of(closed, "ws"))
+
+    found = _foreseen(closed, _change_reports(closed, edit))
+    assert sorted(found) == ["grant_key.bak.dev.ops", "grant_key.bak.ws.ops"]
+
+
+def test_harmless_changes_do_not_spoil_the_match(closed: Snapshot) -> None:
+    def edit(reports: dict[str, Any]) -> None:
+        _trust(reports, "bak", "ops", _key_of(closed, "ws"))
+        _account(reports, "app", "temp")
+        _bring(reports, "app", JURY)
+
+    assert _foreseen(closed, _change_reports(closed, edit)) == ["grant_key.bak.ws.ops"]
+
+
+def test_the_same_route_by_another_key_is_named_after_the_real_change(closed: Snapshot) -> None:
+    """A stranger's key trusted earlier comes to `dev`: nobody granted anything in the round."""
+    before = _change_reports(closed, lambda r: _trust(r, "bak", "ops", "SHA256:lost"))
+    after = _change_reports(before, lambda r: _bring(r, "dev", "SHA256:lost"))
+    assert _foreseen(before, after) == [f"copy_key.dev.{_digest('SHA256:lost')}"]
+
+
+def test_a_new_account_with_a_known_password_matches(closed: Snapshot) -> None:
+    before = _change_reports(
+        closed, lambda r: r["bak"]["sshd_config"].update(password_authentication=True)
+    )
+    off = [f for f in before.facts if f.fact_type != FactType.PASSWORD_REUSE]
+    before = before.model_copy(update={"facts": off})
+    assert _path_ids(before) == set()
+    after = _change_reports(before, lambda r: _account(r, "bak", "temp"))
+    group = _manual(
+        closed,
+        FactType.PASSWORD_REUSE,
+        "bak",
+        "dev",
+        group_id="grp-temp",
+        target_user="temp",
+        nodes=["bak", "dev"],
+    )
+    after = after.model_copy(update={"facts": [*after.facts, group]})
+    assert _path_ids(after)
+    assert _foreseen(before, after) == ["same_password.bak.dev"]
+
+
+def test_a_grown_stand_is_still_answered_quickly(closed: Snapshot) -> None:
+    def edit(reports: dict[str, Any]) -> None:
+        names = ["web", "dev", "app", "bak", "db"]
+        for i in range(8):
+            _bring(reports, names[i % 5], f"SHA256:grown{i}")
+            _trust(reports, names[(i * 2 + 1) % 5], "ops", f"SHA256:grown{i}")
+
+    grown = _change_reports(closed, edit)
+    started = time.monotonic()
+    result = foresee(
+        inventory=INVENTORY, weights=WEIGHTS, snapshot=grown, measures=CATALOG.measures
+    )
+    assert result.checked_count > 150
+    assert time.monotonic() - started < 20  # about 2 s on a laptop, CI machines are slower

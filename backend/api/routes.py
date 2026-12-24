@@ -35,7 +35,6 @@ from backend.contracts import (
     AgentTaskAck,
     AgentTaskResult,
     AgentTasksResponse,
-    AttackPath,
     CheckCreateRequest,
     CheckRun,
     ComparisonResult,
@@ -518,19 +517,24 @@ def build_api_router() -> APIRouter:
         if jury_round is None:
             raise not_found("Раунд жюри не найден")
         baseline = _require_snapshot(state, jury_round.baseline_snapshot_id)
-        shown: list[AttackPath] = []
-        if jury_round.detected_snapshot_id is not None:
-            report = _report_for(state, _require_snapshot(state, jury_round.detected_snapshot_id))
-            shown = [p for p in report.confirmed_paths if p.id in jury_round.new_path_ids]
-        change, checked, opening = find_foreseen(
-            inventory=state.inventory, weights=state.weights, snapshot=baseline, paths=shown
+        detected = (
+            _require_snapshot(state, jury_round.detected_snapshot_id)
+            if jury_round.detected_snapshot_id is not None
+            else baseline
+        )
+        changes, checked, opening = find_foreseen(
+            inventory=state.inventory,
+            weights=state.weights,
+            before=baseline,
+            after=detected,
+            new_path_ids=jury_round.new_path_ids,
         )
         return RoundForecastResponse(
             round_id=round_id,
             checked_count=checked,
             opening_count=opening,
-            change_id=change.id if change else None,
-            title=change.title if change else None,
+            change_id=changes[0].id if changes else None,
+            title="; ".join(c.title for c in changes) or None,
         )
 
     @router.post("/rounds/{round_id}/shown", response_model=JuryRound)
