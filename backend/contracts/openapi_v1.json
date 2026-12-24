@@ -1373,6 +1373,190 @@
         "title": "FactsListResponse",
         "type": "object"
       },
+      "ForesightChange": {
+        "additionalProperties": false,
+        "description": "One imagined change of the stand and what it would do to the goal.",
+        "properties": {
+          "easiest_route": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Easiest Route",
+            "type": "array"
+          },
+          "easiest_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Easiest Score"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "new_paths_count": {
+            "default": 0,
+            "title": "New Paths Count",
+            "type": "integer"
+          },
+          "node_id": {
+            "title": "Node Id",
+            "type": "string"
+          },
+          "other_node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Other Node Id"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "opens",
+              "unclear",
+              "safe"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "node_id",
+          "verdict"
+        ],
+        "title": "ForesightChange",
+        "type": "object"
+      },
+      "ForesightPathsResponse": {
+        "additionalProperties": false,
+        "description": "New paths after one imagined change, easiest first (up to 5).",
+        "properties": {
+          "change_id": {
+            "title": "Change Id",
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "$ref": "#/components/schemas/AttackPath"
+            },
+            "title": "Paths",
+            "type": "array"
+          }
+        },
+        "required": [
+          "change_id",
+          "paths"
+        ],
+        "title": "ForesightPathsResponse",
+        "type": "object"
+      },
+      "ForesightResponse": {
+        "additionalProperties": false,
+        "description": "Response for GET /api/v1/foresight/{snapshot_id} (read-only, computed on a copy).",
+        "properties": {
+          "checked_count": {
+            "title": "Checked Count",
+            "type": "integer"
+          },
+          "closed_now": {
+            "title": "Closed Now",
+            "type": "boolean"
+          },
+          "goal_id": {
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ForesightChange"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "opening_count": {
+            "title": "Opening Count",
+            "type": "integer"
+          },
+          "reliable": {
+            "title": "Reliable",
+            "type": "boolean"
+          },
+          "snapshot_id": {
+            "title": "Snapshot Id",
+            "type": "string"
+          },
+          "strengthening": {
+            "items": {
+              "$ref": "#/components/schemas/ForesightStrengthening"
+            },
+            "title": "Strengthening",
+            "type": "array"
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "goal_id",
+          "closed_now",
+          "reliable",
+          "checked_count",
+          "opening_count",
+          "items"
+        ],
+        "title": "ForesightResponse",
+        "type": "object"
+      },
+      "ForesightStrengthening": {
+        "additionalProperties": false,
+        "description": "A measure that leaves fewer single mistakes able to open the goal.",
+        "properties": {
+          "measure_id": {
+            "title": "Measure Id",
+            "type": "string"
+          },
+          "opening_after": {
+            "title": "Opening After",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "measure_id",
+          "title",
+          "opening_after"
+        ],
+        "title": "ForesightStrengthening",
+        "type": "object"
+      },
       "GoalSpec": {
         "additionalProperties": false,
         "properties": {
@@ -5161,6 +5345,173 @@
           }
         },
         "summary": "Revoke Fact"
+      }
+    },
+    "/api/v1/foresight/{snapshot_id}": {
+      "get": {
+        "operationId": "get_foresight_api_v1_foresight__snapshot_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snapshot_id",
+            "required": true,
+            "schema": {
+              "title": "Snapshot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForesightResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Get Foresight"
+      }
+    },
+    "/api/v1/foresight/{snapshot_id}/{change_id}": {
+      "get": {
+        "operationId": "get_foresight_paths_api_v1_foresight__snapshot_id___change_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snapshot_id",
+            "required": true,
+            "schema": {
+              "title": "Snapshot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "change_id",
+            "required": true,
+            "schema": {
+              "title": "Change Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForesightPathsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Get Foresight Paths"
       }
     },
     "/api/v1/lab": {

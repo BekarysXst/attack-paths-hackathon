@@ -18,6 +18,8 @@ from backend.contracts.api import (
     AgentTasksResponse,
     CheckCreateRequest,
     FactsListResponse,
+    ForesightPathsResponse,
+    ForesightResponse,
     LabAction,
     LabSummaryResponse,
     ManualFactCreateRequest,
@@ -92,6 +94,22 @@ def build_contract_app() -> FastAPI:
         responses=err_responses,
     )
     def preview_plan(body: PlanPreviewRequest) -> Any:  # pragma: no cover
+        raise NotImplementedError
+
+    @app.get(
+        f"{API_PREFIX}/foresight/{{snapshot_id}}",
+        response_model=ForesightResponse,
+        responses=err_responses,
+    )
+    def get_foresight(snapshot_id: str) -> Any:  # pragma: no cover
+        raise NotImplementedError
+
+    @app.get(
+        f"{API_PREFIX}/foresight/{{snapshot_id}}/{{change_id}}",
+        response_model=ForesightPathsResponse,
+        responses=err_responses,
+    )
+    def get_foresight_paths(snapshot_id: str, change_id: str) -> Any:  # pragma: no cover
         raise NotImplementedError
 
     @app.get(

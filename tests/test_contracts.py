@@ -153,6 +153,8 @@ def test_openapi_v1_contains_all_spec_endpoints() -> None:
         f"{API_PREFIX}/reports/{{snapshot_id}}",
         f"{API_PREFIX}/plans/preview",
         f"{API_PREFIX}/comparisons",
+        f"{API_PREFIX}/foresight/{{snapshot_id}}",
+        f"{API_PREFIX}/foresight/{{snapshot_id}}/{{change_id}}",
         f"{API_PREFIX}/facts",
         f"{API_PREFIX}/facts/{{fact_id}}/revoke",
         f"{API_PREFIX}/rounds",

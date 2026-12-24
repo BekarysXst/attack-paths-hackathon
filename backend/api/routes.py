@@ -42,6 +42,8 @@ from backend.contracts import (
     FactsListResponse,
     FactSource,
     FactStatus,
+    ForesightPathsResponse,
+    ForesightResponse,
     JuryRound,
     LabAction,
     LabSummaryResponse,
@@ -61,7 +63,13 @@ from backend.contracts import (
     utc_now,
     validate_no_secret_keys_or_values,
 )
-from backend.plans import check_plan_staleness, derive_measures, preview_remediation_plan
+from backend.plans import (
+    check_plan_staleness,
+    derive_measures,
+    foresee,
+    paths_after_change,
+    preview_remediation_plan,
+)
 from backend.snapshots import ManualFactsService, SnapshotService
 
 
@@ -307,6 +315,38 @@ def build_api_router() -> APIRouter:
             current_manual_facts_version=state.db.get_manual_facts_version(),
             extra_measures=derived,
         )
+
+    @router.get("/foresight/{snapshot_id}", response_model=ForesightResponse)
+    def get_foresight(
+        snapshot_id: str,
+        _role: Role = Depends(get_caller_role),
+        state: AppState = Depends(get_ctx),
+    ) -> ForesightResponse:
+        snapshot = _require_snapshot(state, snapshot_id)
+        derived = derive_measures(state.inventory, state.catalog, snapshot.facts)
+        return foresee(
+            inventory=state.inventory,
+            weights=state.weights,
+            snapshot=snapshot,
+            measures=[*state.catalog.measures, *derived],
+        )
+
+    @router.get("/foresight/{snapshot_id}/{change_id}", response_model=ForesightPathsResponse)
+    def get_foresight_paths(
+        snapshot_id: str,
+        change_id: str,
+        _role: Role = Depends(get_caller_role),
+        state: AppState = Depends(get_ctx),
+    ) -> ForesightPathsResponse:
+        paths = paths_after_change(
+            inventory=state.inventory,
+            weights=state.weights,
+            snapshot=_require_snapshot(state, snapshot_id),
+            change_id=change_id,
+        )
+        if paths is None:
+            raise not_found("Такого изменения нет в списке для этого снимка")
+        return ForesightPathsResponse(change_id=change_id, paths=paths)
 
     @router.get("/comparisons", response_model=ComparisonResult)
     def compare_snapshots(

@@ -118,6 +118,49 @@ class PlanPreviewResponse(StrictModel):
     applied_to_lab: Literal[False] = False
 
 
+class ForesightChange(StrictModel):
+    """One imagined change of the stand and what it would do to the goal."""
+
+    id: str
+    kind: str
+    title: str
+    node_id: str
+    other_node_id: str | None = None
+    verdict: Literal["opens", "unclear", "safe"]
+    new_paths_count: int = 0
+    easiest_route: list[str] = Field(default_factory=list)
+    easiest_score: int | None = None
+    missing: list[str] = Field(default_factory=list)
+
+
+class ForesightStrengthening(StrictModel):
+    """A measure that leaves fewer single mistakes able to open the goal."""
+
+    measure_id: str
+    title: str
+    opening_after: int
+
+
+class ForesightResponse(StrictModel):
+    """Response for GET /api/v1/foresight/{snapshot_id} (read-only, computed on a copy)."""
+
+    snapshot_id: str
+    goal_id: str
+    closed_now: bool
+    reliable: bool
+    checked_count: int
+    opening_count: int
+    items: list[ForesightChange]
+    strengthening: list[ForesightStrengthening] = Field(default_factory=list)
+
+
+class ForesightPathsResponse(StrictModel):
+    """New paths after one imagined change, easiest first (up to 5)."""
+
+    change_id: str
+    paths: list[AttackPath]
+
+
 class ManualFactCreateRequest(StrictModel):
     """Request for POST /api/v1/facts (manual & simulation facts only, no secrets)."""
 
