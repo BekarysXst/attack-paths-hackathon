@@ -45,8 +45,14 @@ def semantic_facts(facts: Iterable[Fact]) -> dict[str, Fact]:
 
     Automatic facts stay even when their node went silent (freshness is tracked per node).
     Revoked, replaced and expired manual facts no longer describe anything, so they drop out.
+    A planted decoy opens nothing and is watched separately: it must not make a plan outdated.
     """
-    return {f.id: f for f in facts if f.source == FactSource.AUTO or f.status == FactStatus.ACTIVE}
+    return {
+        f.id: f
+        for f in facts
+        if (f.source == FactSource.AUTO or f.status == FactStatus.ACTIVE)
+        and not (f.fact_type == FactType.SSH_KEY_IDENTITY and f.attributes.get("origin") == "decoy")
+    }
 
 
 def facts_fingerprint(facts: Iterable[Fact]) -> str:

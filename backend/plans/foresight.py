@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -21,6 +21,7 @@ from backend.contracts.api import (
 from backend.contracts.common import (
     AccessLevel,
     FactSource,
+    FactStatus,
     FactType,
     SnapshotCompleteness,
 )
@@ -32,12 +33,20 @@ from backend.contracts.config_schemas import (
 from backend.contracts.domain import AttackPath, Fact, ModelEvaluationResult, Snapshot
 from backend.model.edges import State, build_attack_graph, short_key
 from backend.model.engine import evaluate_model
-from backend.model.facts_index import FactsIndex, build_index, text_attr
+from backend.model.facts_index import (
+    FactsIndex,
+    build_index,
+    credential_port,
+    group_nodes_of,
+    text_attr,
+)
 from backend.model.provenance import goal_reachable
 from backend.plans.effects import apply_measures_to_facts, broken_operations
 
 DEFAULT_USER = "ops"
+NEW_SERVICE_PORT = 9000
 PATHS_SHOWN = 5
+_EVERYWHERE = ("0.0.0.0", "*", "::")
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,12 +103,50 @@ class _Builder:
 
     def users(self, node: str) -> list[str]:
         """Accounts one could log into: observed ones, otherwise the usual account; and root."""
-        known = [
-            user
-            for user, fact in sorted(self.index.accounts.get(node, {}).items())
-            if text_attr(fact, "pwd_login") != "nologin"
+        accounts = self.index.accounts.get(node)
+        if not accounts:
+            return [DEFAULT_USER, "root"]
+        known = [u for u, f in sorted(accounts.items()) if f.attributes.get("login_shell") is True]
+        return list(dict.fromkeys([*known, "root"]))
+
+    def is_admin(self, node: str, user: str) -> bool:
+        account = self.index.accounts.get(node, {}).get(user)
+        return user == "root" or (
+            account is not None and account.attributes.get("is_admin") is True
+        )
+
+    def password_works(self, group: Fact, node: str) -> bool:
+        """Whether the account of this group can still log into the node with its password."""
+        user, accounts = text_attr(group, "target_user"), self.index.accounts.get(node)
+        if not user or not accounts:
+            return True
+        account = accounts.get(user)
+        return (
+            account is not None
+            and account.attributes.get("login_shell") is not False
+            and text_attr(account, "pwd_login") != "locked"
+        )
+
+    def moved_in(self, node: str, network: str) -> list[Fact]:
+        """Services of the node that listen on every address appear in a newly joined network."""
+        ids = {i for (n, _), s in self.index.services.items() if n == node for i in s.fact_ids}
+        listeners = [
+            f for f in self.facts if f.id in ids and f.attributes.get("bind_address") in _EVERYWHERE
         ]
-        return list(dict.fromkeys([*(known or [DEFAULT_USER]), "root"]))
+        shown = [
+            f.model_copy(
+                update={
+                    "id": f"if-{network}-{f.id}",
+                    "attributes": {**f.attributes, "zones": [network]},
+                }
+            )
+            for f in listeners
+        ]
+        ports = sorted({int(f.attributes["port"]) for f in listeners})
+        return [
+            *shown,
+            *(f for port in ports for f in self.reach(self.members(network), node, port, network)),
+        ]
 
     def key_of(self, node: str) -> tuple[str, bool]:
         """Key that already lies on the node, or a new one when there is none."""
@@ -131,6 +178,15 @@ class _Builder:
 
 def _add(*new: Fact) -> Callable[[list[Fact]], list[Fact]]:
     return lambda facts: [*facts, *new]
+
+
+def _credential_service(fact: Fact) -> str:
+    return text_attr(fact, "target_service", "ssh").lower()
+
+
+def _service_name(index: FactsIndex, node: str, port: int) -> str:
+    service = index.services[(node, port)]
+    return "ssh" if service.is_ssh else service.service
 
 
 def _allow_passwords(node: str) -> Callable[[list[Fact]], list[Fact]]:
@@ -185,7 +241,12 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                 trust = make.fact(
                     FactType.SSH_KEY_TRUST,
                     target,
-                    {"target_user": user, "key_id": key_id, "from_restrictions": []},
+                    {
+                        "target_user": user,
+                        "target_is_admin": make.is_admin(target, user),
+                        "key_id": key_id,
+                        "from_restrictions": [],
+                    },
                 )
                 keep(
                     "grant_key",
@@ -196,11 +257,7 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                     other=source,
                 )
 
-    for key_id, holders in sorted(index.key_holders.items()):
-        if any(fact.attributes.get("origin") == "decoy" for _, _, fact in holders):
-            continue
-        where = {node for node, _, _ in holders}
-        label = short_key(holders[0][2])
+    def keep_copies(key_id: str, label: str, where: set[str]) -> None:
         for target in nodes:
             if target not in where:
                 copied = make.fact(
@@ -216,8 +273,18 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                     _digest(key_id),
                 )
 
+    for key_id, holders in sorted(index.key_holders.items()):
+        if any(fact.attributes.get("origin") == "decoy" for _, _, fact in holders):
+            continue
+        where = {node for node, needs_admin, _ in holders if not needs_admin}
+        keep_copies(key_id, short_key(holders[0][2]), where)
+    # A trusted key whose private half is nowhere on the stand waits for somebody to bring it.
+    for trust in index.key_trusts:
+        if text_attr(trust, "key_id") not in index.key_holders:
+            keep_copies(text_attr(trust, "key_id"), short_key(trust), set())
+
     grouped = [
-        set(f.attributes.get("nodes") or []) | {f.node_id, f.target_node_id}
+        {n for n in group_nodes_of(f, index.nodes) if make.password_works(f, n)}
         for f in index.password_groups
     ]
     for i, first in enumerate(nodes):
@@ -249,10 +316,10 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
             )
         for network in sorted(index.model_networks):
             inside = network in index.networks_of(node)
-            if inside and node != start:
-                closed = [p for p in ports if network not in index.services[(node, p)].zones]
-                port = closed[0] if closed else 22
-                if closed or not ports:
+            # A silent node may already have SSH open there: nothing to imagine without its report.
+            if inside and node != start and node in index.reported_nodes:
+                port = ports[0] if ports else (2222 if (node, 22) in index.services else 22)
+                if not any(network in index.services[(node, p)].zones for p in ports):
                     known = index.services.get((node, port))
                     listener = make.fact(
                         FactType.OPEN_PORT,
@@ -262,9 +329,12 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                             "service": "ssh",
                             "zones": [network],
                             "password_authentication": (
-                                known.password_authentication if known else False
+                                # sshd accepts passwords unless its settings say otherwise.
+                                known.password_authentication if known else True
                             ),
-                            "pubkey_authentication": True,
+                            "pubkey_authentication": (
+                                known.pubkey_authentication if known else True
+                            ),
                             "permit_root_login": (
                                 known.permit_root_login if known else "prohibit-password"
                             ),
@@ -289,18 +359,26 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                     "join_network",
                     f"Подключить {node} к сети {network}",
                     node,
-                    _add(*opened),
+                    _add(*opened, *make.moved_in(node, network)),
                     network,
                 )
 
-    saved = {(f.node_id, f.target_node_id) for f in index.stored_credentials}
+    saved = {
+        (
+            f.node_id,
+            f.target_node_id or text_attr(f, "target_node"),
+            _credential_service(f),
+        )
+        for f in index.stored_credentials
+    }
+    holes = {(v.node_id, credential_port(v, "http")) for v in index.simulated_vulns}
     for (target, port), service in sorted(index.services.items()):
         if not service.zones:
             continue
-        name = "ssh" if service.is_ssh else service.service
+        name = _service_name(index, target, port)
         if name in ("ssh", "db"):
             for source in nodes:
-                if source in (target,) or (source, target) in saved:
+                if source in (target,) or (source, target, name) in saved:
                     continue
                 access = make.fact(
                     FactType.STORED_CREDENTIAL,
@@ -330,7 +408,7 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                     "target_port": port,
                 },
             )
-            if not any(v.node_id == target for v in index.simulated_vulns):
+            if (target, port) not in holes:
                 keep(
                     "vulnerable_service",
                     f"Уязвимая служба на {target}:{port} (имитация)",
@@ -338,6 +416,32 @@ def list_changes(inventory: InventoryConfig, snapshot: Snapshot) -> list[Change]
                     _add(hole),
                     str(port),
                 )
+    for node in nodes:
+        networks = sorted(index.networks_of(node) & index.model_networks)
+        if node == start or not networks:
+            continue
+        port = next(p for p in range(NEW_SERVICE_PORT, 65536) if (node, p) not in index.services)
+        listener = make.fact(
+            FactType.OPEN_PORT, node, {"port": port, "service": "tcp", "zones": networks}
+        )
+        hole = make.fact(
+            FactType.SIMULATED_VULN,
+            node,
+            {
+                "scenario_name": f"IF-{node}-new",
+                "target_service": "tcp",
+                "target_port": port,
+                "grants_access_level": "any",
+            },
+        )
+        reach = [f for net in networks for f in make.reach(make.members(net), node, port, net)]
+        keep(
+            "vulnerable_service",
+            f"Запустить на {node} новую службу без пароля (имитация)",
+            node,
+            _add(listener, hole, *reach),
+            "new",
+        )
     return [found[change_id] for change_id in sorted(found)]
 
 
@@ -352,6 +456,37 @@ def _evaluate(
         completeness=snapshot.completeness,
         mgmt_isolation_ok=snapshot.mgmt_isolation_ok,
     )
+
+
+class _Trial:
+    """Recalculates the model for altered facts and keeps only what is new."""
+
+    def __init__(
+        self, inventory: InventoryConfig, weights: WeightsConfig, snapshot: Snapshot
+    ) -> None:
+        self._args = (inventory, weights, snapshot)
+        self.base = _evaluate(*self._args, snapshot.facts)
+        self._known = {p.id for p in self.base.confirmed_paths}
+        self._known_conditional = {p.id for p in self.base.conditional_paths}
+        self._moves = self._moves_of(snapshot.facts)
+
+    def _moves_of(self, facts: Sequence[Fact]) -> tuple[frozenset[str], frozenset[object]]:
+        """Everything the search depends on: usable moves and who holds which key or password."""
+        graph = build_attack_graph(build_index(self._args[0], facts))
+        return (
+            frozenset(e.key for e in graph.edges),
+            frozenset((t, h.node_id, h.needs_admin) for t, hs in graph.holders.items() for h in hs),
+        )
+
+    def fresh(self, facts: Sequence[Fact]) -> tuple[list[AttackPath], list[AttackPath]]:
+        """New confirmed and new conditional paths, easiest first."""
+        if self._moves_of(facts) == self._moves:
+            return [], []  # the same moves give the same paths: no need to search again
+        after = _evaluate(*self._args, facts)
+        return (
+            [p for p in after.confirmed_paths if p.id not in self._known],
+            [p for p in after.conditional_paths if p.id not in self._known_conditional],
+        )
 
 
 def _is_open(inventory: InventoryConfig, goal_id: str, facts: Sequence[Fact]) -> bool:
@@ -375,9 +510,8 @@ def paths_after_change(
     change = next((c for c in list_changes(inventory, snapshot) if c.id == change_id), None)
     if change is None:
         return None
-    before = {p.id for p in _evaluate(inventory, weights, snapshot, snapshot.facts).confirmed_paths}
-    after = _evaluate(inventory, weights, snapshot, change.apply(list(snapshot.facts)))
-    return [p for p in after.confirmed_paths if p.id not in before][:PATHS_SHOWN]
+    trial = _Trial(inventory, weights, snapshot)
+    return trial.fresh(change.apply(list(snapshot.facts)))[0][:PATHS_SHOWN]
 
 
 def foresee(
@@ -388,9 +522,9 @@ def foresee(
     measures: Sequence[RemediationMeasureSpec] = (),
 ) -> ForesightResponse:
     """Try every single change and tell which ones open a new path to the goal."""
-    base = _evaluate(inventory, weights, snapshot, snapshot.facts)
+    trial = _Trial(inventory, weights, snapshot)
+    base = trial.base
     known = {p.id for p in base.confirmed_paths}
-    known_conditional = {p.id for p in base.conditional_paths}
     # A missing node hides facts: then "nothing new" is not an answer, only "opens" is.
     reliable = (
         snapshot.completeness == SnapshotCompleteness.COMPLETE
@@ -402,9 +536,7 @@ def foresee(
     crossed: Counter[str] = Counter()
     ends = {inventory.lab.start.node_id, snapshot.target_node}
     for change in changes:
-        after = _evaluate(inventory, weights, snapshot, change.apply(list(snapshot.facts)))
-        fresh = [p for p in after.confirmed_paths if p.id not in known]
-        maybe = [p for p in after.conditional_paths if p.id not in known_conditional]
+        fresh, maybe = trial.fresh(change.apply(list(snapshot.facts)))
         verdict: Literal["opens", "unclear", "safe"] = (
             "opens" if fresh else "unclear" if maybe or not reliable else "safe"
         )
@@ -464,36 +596,144 @@ def foresee(
     )
 
 
-def _route(path: AttackPath) -> tuple[tuple[str, str, str, str | None], ...]:
-    """What a person sees in a path. Key fingerprints are left out: a new key has a new one."""
-    return tuple((a.action_id, a.from_node, a.to_node, a.carried_from_node) for a in path.actions)
+def _current(facts: Iterable[Fact]) -> list[Fact]:
+    return [f for f in facts if f.status == FactStatus.ACTIVE and f.fresh]
+
+
+def _as_made(
+    change: Change, before: Snapshot, after: Snapshot, old: FactsIndex, new: FactsIndex
+) -> list[Fact] | None:
+    """The state before with this change as it was really made; None when nobody made it.
+
+    A prediction cannot know the fingerprint of a future key or the name of a password group, so
+    for such changes the real facts are taken, but only those this change consists of.
+    """
+    node, other, details = change.node_id, change.other_node_id, change.id.split(".")[2:]
+    seen = {f.id: f.attributes for f in _current(before.facts)}
+    added = [f for f in _current(after.facts) if seen.get(f.id) != f.attributes]
+
+    def real(*facts: Fact) -> list[Fact] | None:
+        return [*before.facts, *facts] if facts else None
+
+    if change.kind == "grant_key":
+        held = {k for k, holders in new.key_holders.items() if any(h[0] == other for h in holders)}
+        trusts = [
+            f
+            for f in added
+            if f.fact_type == FactType.SSH_KEY_TRUST
+            and f.node_id == node
+            and text_attr(f, "target_user", DEFAULT_USER) == details[1]
+            and text_attr(f, "key_id") in held
+        ]
+        keys = {text_attr(f, "key_id") for f in trusts}
+        brought = [
+            f
+            for f in added
+            if f.fact_type == FactType.SSH_KEY_IDENTITY
+            and f.node_id == other
+            and text_attr(f, "key_id") in keys
+        ]
+        return real(*trusts, *brought) if trusts else None
+    if change.kind == "same_password":
+        groups = [
+            f
+            for f in added
+            if f.fact_type == FactType.PASSWORD_REUSE
+            and {node, other} <= set(group_nodes_of(f, new.nodes))
+        ]
+        users = {text_attr(f, "target_user") for f in groups}
+        accounts = [
+            f
+            for f in added
+            if f.fact_type == FactType.LOCAL_ACCOUNT
+            and f.node_id in (node, other)
+            and text_attr(f, "user") in users
+        ]
+        return real(*groups, *accounts) if groups else None
+    if change.kind == "save_access":
+        return real(
+            *(
+                f
+                for f in added
+                if f.fact_type == FactType.STORED_CREDENTIAL
+                and (f.node_id, f.target_node_id or text_attr(f, "target_node")) == (node, other)
+                and _credential_service(f) == _service_name(old, str(other), int(details[1]))
+            )
+        )
+    if change.kind == "vulnerable_service":
+        holes = [f for f in added if f.fact_type == FactType.SIMULATED_VULN and f.node_id == node]
+        if details[0] != "new":
+            return real(*(f for f in holes if credential_port(f, "http") == int(details[0])))
+        ports = {credential_port(f, "http") for f in holes}
+        ports = {p for p in ports if (node, p) in new.services and (node, p) not in old.services}
+        return real(
+            *(f for f in holes if credential_port(f, "http") in ports),
+            *(
+                f
+                for f in added
+                if f.attributes.get("port") in ports
+                and (
+                    (f.fact_type == FactType.OPEN_PORT and f.node_id == node)
+                    or (f.fact_type == FactType.NETWORK_REACHABILITY and f.target_node_id == node)
+                )
+            ),
+        )
+
+    def holds(index: FactsIndex) -> bool:
+        if change.kind == "copy_key":
+            return any(
+                _digest(key_id) == details[0] and holder == node and not needs_admin
+                for key_id, holders in index.key_holders.items()
+                for holder, needs_admin, _ in holders
+            )
+        if change.kind == "join_network":
+            return details[0] in index.networks_of(node)
+        ssh = [s for (n, _), s in index.services.items() if n == node and s.is_ssh]
+        if change.kind == "allow_password":
+            return any(s.password_authentication for s in ssh)
+        return any(details[0] in s.zones for s in ssh)
+
+    return change.apply(list(before.facts)) if holds(new) and not holds(old) else None
 
 
 def find_foreseen(
     *,
     inventory: InventoryConfig,
     weights: WeightsConfig,
-    snapshot: Snapshot,
-    paths: Sequence[AttackPath],
-) -> tuple[Change | None, int, int]:
-    """Find the imagined change whose new paths include every given one, and count the list.
+    before: Snapshot,
+    after: Snapshot,
+    new_path_ids: Collection[str],
+) -> tuple[list[Change], int, int]:
+    """Find the listed changes that were really made and explain every new path, count the list.
 
-    `snapshot` is the state before the real change, so the answer could not be fitted to it.
+    The list is built from `before` alone, so it could not be fitted to the answer. Each new path
+    must follow from one listed change by itself; a path that needs two changes at once does not.
     """
-    known = {p.id for p in _evaluate(inventory, weights, snapshot, snapshot.facts).confirmed_paths}
-    wanted = {_route(p) for p in paths}
-    changes = list_changes(inventory, snapshot)
-    opening = 0
-    best: tuple[int, str, Change] | None = None
-    for change in changes:
-        after = _evaluate(inventory, weights, snapshot, change.apply(list(snapshot.facts)))
-        fresh = {_route(p) for p in after.confirmed_paths if p.id not in known}
-        opening += bool(fresh)
-        if wanted and wanted <= fresh:
-            rank = (len(fresh - wanted), change.id, change)
-            if best is None or rank[:2] < best[:2]:
-                best = rank
-    return (best[2] if best else None), len(changes), opening
+    changes = list_changes(inventory, before)
+    trial = _Trial(inventory, weights, before)
+    opened = {c.id: trial.fresh(c.apply(list(before.facts)))[0] for c in changes}
+    opening = [c for c in changes if opened[c.id]]
+    old, new = build_index(inventory, before.facts), build_index(inventory, after.facts)
+    left = set(new_path_ids)
+    explained: list[tuple[set[str], Change]] = []
+    for change in opening:
+        made = _as_made(change, before, after, old, new) if left else None
+        if made is None:
+            continue
+        routes = {frozenset(p.nodes_involved) for p in opened[change.id]}
+        real = trial.fresh(made)[0]
+        ids = {p.id for p in real if frozenset(p.nodes_involved) in routes} & left
+        if ids:
+            explained.append((ids, change))
+    chosen: list[Change] = []
+    while left:
+        useful = [e for e in explained if e[0] & left]
+        if not useful:
+            return [], len(changes), len(opening)
+        ids, change = max(useful, key=lambda e: len(e[0] & left))
+        chosen.append(change)
+        left -= ids
+    return chosen, len(changes), len(opening)
 
 
 __all__ = ["Change", "find_foreseen", "foresee", "list_changes", "paths_after_change"]

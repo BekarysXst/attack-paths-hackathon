@@ -44,7 +44,7 @@ GROUP_PATH = Path("/etc/group")
 SSHD_CONFIG_PATH = "/etc/ssh/sshd_config"
 SSHD_LOG_PATH = Path("/var/log/lab-sshd.log")
 MAX_SSHD_LOG_CHUNK = 1024 * 1024
-MAX_REJECTED_KEYS = 50
+MAX_REJECTED_KEYS = 200
 DECOY_DIR = "decoys"
 CLOCK_ROUNDING_SEC = 0.05  # process start times come in ticks
 RELOAD_GRACE_SEC = 3.0
@@ -1426,17 +1426,19 @@ def collect_public_key_identities(
     The same key readable by an ordinary user makes the admin-only copy irrelevant.
     """
     issued = _lab_label_ids(lab_keys_dir)
+    # Read on both sides of the search: a decoy may be planted or removed right now.
     decoys = _lab_label_ids(lab_keys_dir / DECOY_DIR)
+    found = [item for account in accounts for item in _collect_ssh_dir_keys(account)]
+    decoys |= _lab_label_ids(lab_keys_dir / DECOY_DIR)
     best: dict[str, dict[str, Any]] = {}
-    for account in accounts:
-        for item in _collect_ssh_dir_keys(account):
-            if item["key_id"] in issued:
-                item["origin"] = "lab_label"
-            if item["key_id"] in decoys:
-                item["origin"] = "decoy"
-            known = best.get(item["key_id"])
-            if known is None or (known["requires_admin"] and not item["requires_admin"]):
-                best[item["key_id"]] = item
+    for item in found:
+        if item["key_id"] in issued:
+            item["origin"] = "lab_label"
+        if item["key_id"] in decoys:
+            item["origin"] = "decoy"
+        known = best.get(item["key_id"])
+        if known is None or (known["requires_admin"] and not item["requires_admin"]):
+            best[item["key_id"]] = item
     return list(best.values())
 
 
@@ -1723,6 +1725,7 @@ class RejectedKeyLog:
     def __init__(self, path: Path = SSHD_LOG_PATH) -> None:
         self.path = path
         self._offset = 0
+        self._inode = 0
         self._tail = b""
         self.counts: dict[tuple[str, str, str], int] = {}
 
@@ -1730,25 +1733,33 @@ class RejectedKeyLog:
         """Take new lines into account and return a comparable state."""
         try:
             with self.path.open("rb") as fh:
-                size = os.fstat(fh.fileno()).st_size
-                if size < self._offset:
-                    self._offset, self._tail = 0, b""
+                info = os.fstat(fh.fileno())
+                if info.st_size < self._offset or info.st_ino != self._inode:
+                    self._offset, self._tail, self._inode = 0, b"", info.st_ino
                 fh.seek(self._offset)
-                chunk = fh.read(MAX_SSHD_LOG_CHUNK)
+                # To the very end: a partial count would look like a recreated node.
+                while chunk := fh.read(MAX_SSHD_LOG_CHUNK):
+                    self._take(chunk)
         except OSError:
-            return tuple(sorted(self.counts.items()))
+            pass
+        return tuple(sorted(self.counts.items()))
+
+    def _take(self, chunk: bytes) -> None:
         self._offset += len(chunk)
         *lines, tail = (self._tail + chunk).split(b"\n")
         self._tail = tail[-4096:]
         for line in lines:
+            if b"publickey" not in line:
+                continue
             match = REJECTED_KEY_RE.match(line.decode("utf-8", errors="replace").strip())
             if match is None:
                 continue
             user, source_ip, key_id = match.groups()
             key = (key_id, user if PLAIN_USER_RE.fullmatch(user) else "?", source_ip)
-            if key in self.counts or len(self.counts) < MAX_REJECTED_KEYS:
-                self.counts[key] = self.counts.get(key, 0) + 1
-        return tuple(sorted(self.counts.items()))
+            # The latest entries stay: a storm of other keys must not push out a new one.
+            self.counts[key] = self.counts.pop(key, 0) + 1
+            if len(self.counts) > MAX_REJECTED_KEYS:
+                del self.counts[next(iter(self.counts))]
 
     def report(self) -> list[dict[str, Any]]:
         """Entries for the node report: fingerprints and addresses only."""

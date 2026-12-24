@@ -137,7 +137,7 @@ class AgentNodeReport(StrictModel):
     public_key_identities: list[PublicKeyIdentityReport] = Field(default_factory=list)
     local_accounts: list[LocalAccountReport] = Field(default_factory=list)
     peer_reachability: list[PeerReachabilityReport] = Field(default_factory=list)
-    rejected_keys: list[RejectedKeyReport] = Field(default_factory=list, max_length=50)
+    rejected_keys: list[RejectedKeyReport] = Field(default_factory=list, max_length=200)
     mgmt_isolation_ok: bool = True
     mgmt_isolation_notes: str | None = Field(default=None, max_length=256)
 
