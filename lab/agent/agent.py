@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -115,7 +116,9 @@ ENCRYPTED_PEM_RE = re.compile(
 )
 KEYGEN_LINE_RE = re.compile(r"^\d+ (SHA256:[A-Za-z0-9+/]{43}) (.*) \([^()]+\)$")
 SSHD_TITLE_RE = re.compile(r"^sshd: \S*sshd(.*?) \[listener\]")
+NEUTRAL_CONNECTION = "user=nobody,host=127.0.0.1,addr=127.0.0.1,laddr=127.0.0.1,lport=1"
 MATCH_LINE_RE = re.compile(r"^\s*Match\s", re.IGNORECASE)
+SSHD_VALUE_FLAGS: frozenset[str] = frozenset("CEbcfghkopu")
 INCLUDE_LINE_RE = re.compile(r"^\s*Include\s+(.+)$", re.IGNORECASE)
 
 ProbeKey = tuple[str, int, str]
@@ -169,6 +172,7 @@ class LocalAccount:
     home: str
     shell: str
     is_admin: bool
+    groups: frozenset[str] | None = None  # None: membership is not known for certain
 
 
 @dataclass
@@ -182,6 +186,7 @@ class SshdState:
     permit_root_login: str | None = None
     pubkey_authentication: bool | None = None
     key_patterns: dict[str, list[str]] = field(default_factory=dict)
+    refused_users: set[str] = field(default_factory=set)
     config_files: list[str] = field(default_factory=lambda: [SSHD_CONFIG_PATH])
 
 
@@ -356,7 +361,10 @@ def _infer_service_name(
     port: int, proc_name: str | None, ssh_ports: frozenset[int] = frozenset()
 ) -> str:
     """Map a listener to a service label; the sshd process wins over the port number."""
-    low = proc_name.lower() if proc_name else ""
+    proc_name = (proc_name or "").replace("\ufffd", "").strip()
+    low = proc_name.lower()
+    if low == "ssh":
+        return "ssh-forward"  # the client forwards a port, this is not a login service
     if "sshd" in low or low == "dropbear":
         return "ssh"
     if not low and port in ssh_ports:
@@ -502,7 +510,7 @@ def collect_listening_services(
 def read_local_accounts(
     passwd_path: Path | None = None, group_path: Path | None = None
 ) -> list[LocalAccount]:
-    """List accounts able to log in: a real shell and uid 0 or a regular uid (>= 1000)."""
+    """List accounts able to log in: sshd looks at the shell, a system uid does not stop it."""
     try:
         passwd_lines = (
             (passwd_path or PASSWD_PATH).read_text(encoding="utf-8", errors="ignore").splitlines()
@@ -518,26 +526,41 @@ def read_local_accounts(
 
     admin_gids: set[str] = set()
     admin_members: set[str] = set()
+    names_by_gid: dict[str, list[str]] = {}
+    groups_of: dict[str, set[str]] = {}
     for line in group_lines:
         parts = line.split(":")
-        if len(parts) >= 4 and parts[0] in ADMIN_GROUPS:
+        if len(parts) < 4:
+            continue
+        members = [name.strip() for name in parts[3].split(",") if name.strip()]
+        names_by_gid.setdefault(parts[2], []).append(parts[0])
+        for name in members:
+            groups_of.setdefault(name, set()).add(parts[0])
+        if parts[0] in ADMIN_GROUPS:
             admin_gids.add(parts[2])
-            admin_members.update(name.strip() for name in parts[3].split(",") if name.strip())
+            admin_members.update(members)
+    # Two groups with one number: which name sshd compares is not certain.
+    groups_certain = all(len(names) == 1 for names in names_by_gid.values())
 
     accounts: list[LocalAccount] = []
     for line in passwd_lines:
         parts = line.split(":")
-        if len(parts) != 7 or not parts[0] or not parts[2].isdigit():
+        if len(parts) != 7 or not parts[0] or re.fullmatch(r"[0-9]{1,10}", parts[2]) is None:
             continue
         user, _, uid_raw, gid, _, home, shell = parts
         uid = int(uid_raw)
         shell = shell.strip() or "/bin/sh"  # an empty field means the system default shell
-        if user == "nobody" or uid == 65534 or 0 < uid < 1000:
+        if user == "nobody" or uid == 65534:
             continue
         if os.path.basename(shell) in NON_LOGIN_SHELLS:
             continue
         is_admin = uid == 0 or gid in admin_gids or user in admin_members
-        accounts.append(LocalAccount(user[:64], uid, home or "/", shell, is_admin))
+        groups = (
+            frozenset({*names_by_gid[gid], *groups_of.get(user, ())})
+            if groups_certain and gid in names_by_gid
+            else None
+        )
+        accounts.append(LocalAccount(user[:64], uid, home or "/", shell, is_admin, groups))
     return accounts
 
 
@@ -555,14 +578,22 @@ def _password_login_state(user: str) -> str:
     )
 
 
-def collect_local_accounts(accounts: Sequence[LocalAccount]) -> list[dict[str, Any]]:
-    """Describe login accounts without any password material."""
+def collect_local_accounts(
+    accounts: Sequence[LocalAccount], refused_users: Iterable[str] = ()
+) -> list[dict[str, Any]]:
+    """Describe login accounts without any password material.
+
+    A password of an account that sshd refuses (AllowUsers and others) opens nothing: `locked`.
+    """
+    refused = set(refused_users)
     return [
         {
             "user": account.user,
             "is_admin": account.is_admin,
             "login_shell": True,
-            "pwd_login": _password_login_state(account.user),
+            "pwd_login": (
+                "locked" if account.user in refused else _password_login_state(account.user)
+            ),
         }
         for account in accounts
     ]
@@ -598,12 +629,22 @@ def _daemon_options(title: str) -> tuple[str, ...]:
     options: list[str] = []
     idx = 0
     while idx < len(tokens):
-        flag = tokens[idx]
+        token = tokens[idx]
         idx += 1
-        if flag not in ("-f", "-p", "-o") or idx >= len(tokens):
+        if len(token) < 2 or token[0] != "-":
             continue
-        value = tokens[idx]
-        idx += 1
+        # Like getopt: flags may be joined, a value may follow its letter with or without a space.
+        at = next((i for i, ch in enumerate(token) if i and ch in SSHD_VALUE_FLAGS), None)
+        if at is None:
+            continue
+        flag, value = f"-{token[at]}", token[at + 1 :]
+        if not value:
+            if idx >= len(tokens):
+                break
+            value = tokens[idx]
+            idx += 1
+        if flag not in ("-f", "-p", "-o"):
+            continue
         if flag == "-o" and "=" not in value and idx < len(tokens):
             value = f"{value}={tokens[idx]}"  # quoting is lost in the process title
             idx += 1
@@ -634,6 +675,10 @@ def _config_has_match(path: str) -> bool:
     return any(MATCH_LINE_RE.match(line) for line in _config_lines(path))
 
 
+def _config_path(options: Sequence[str]) -> str:
+    return options[options.index("-f") + 1] if "-f" in options else SSHD_CONFIG_PATH
+
+
 def _effective_sshd(
     options: Sequence[str], connection: str | None = None
 ) -> dict[str, list[str]] | None:
@@ -643,6 +688,9 @@ def _effective_sshd(
         argv += ["-C", connection]
     stdout = _run(argv)
     if stdout is None:
+        if connection is None and _config_has_match(_config_path(options)):
+            # `Match LocalPort` makes sshd ask for a connection: name one that matches nothing.
+            return _effective_sshd(options, NEUTRAL_CONNECTION)
         return None
     values: dict[str, list[str]] = {}
     for line in stdout.splitlines():
@@ -663,6 +711,66 @@ def _accepts_password(values: dict[str, list[str]]) -> bool:
     )
 
 
+def _daemon_ports(values: dict[str, list[str]]) -> list[int]:
+    """Every port of a daemon, including those written in ListenAddress."""
+    raw = [
+        *values.get("port", []),
+        *(v.rpartition(":")[2] for v in values.get("listenaddress", [])),
+    ]
+    return sorted({int(port) for port in raw if port.isascii() and port.isdigit()}) or [22]
+
+
+def _wildcard_match(value: str, pattern: str) -> bool:
+    regex = "".join(".*" if ch == "*" else "." if ch == "?" else re.escape(ch) for ch in pattern)
+    return re.fullmatch(regex, value) is not None
+
+
+def _user_pattern_matches(user: str, peer_ip: str | None, pattern: str) -> bool | None:
+    """Match an AllowUsers/DenyUsers item; None when the answer is not certain."""
+    if "!" in pattern or '"' in pattern or pattern.count("@") > 1:
+        return None
+    name, _, host = pattern.partition("@")
+    if not _wildcard_match(user, name):
+        return False
+    if not host:
+        return True
+    if peer_ip is None:
+        return None
+    if "/" in host:
+        try:
+            return ipaddress.ip_address(peer_ip) in ipaddress.ip_network(host, strict=True)
+        except ValueError:
+            return None
+    # A name in the pattern depends on DNS, which the agent does not ask.
+    return _wildcard_match(peer_ip, host) if re.fullmatch(r"[0-9.*?]+", host) else None
+
+
+def _sshd_refuses(account: LocalAccount, values: dict[str, list[str]], peer_ip: str | None) -> bool:
+    """True only when AllowUsers, DenyUsers, AllowGroups or DenyGroups surely refuse the login."""
+
+    def items(key: str) -> list[str]:
+        return [item for line in values.get(key, []) for item in line.split()]
+
+    def group(pattern: str) -> bool | None:
+        if account.groups is None or "!" in pattern or '"' in pattern:
+            return None
+        return any(_wildcard_match(name, pattern) for name in account.groups)
+
+    def user(pattern: str) -> bool | None:
+        return _user_pattern_matches(account.user, peer_ip, pattern)
+
+    for deny, allow, matches in (
+        ("denyusers", "allowusers", user),
+        ("denygroups", "allowgroups", group),
+    ):
+        if any(matches(pattern) is True for pattern in items(deny)):
+            return True
+        allowed = [matches(pattern) for pattern in items(allow)]
+        if allowed and all(answer is False for answer in allowed):
+            return True
+    return False
+
+
 ROOT_LOGIN_ORDER: tuple[str, ...] = ("no", "forced-commands-only", "prohibit-password", "yes")
 
 
@@ -675,11 +783,14 @@ def _most_permissive_root(options: Iterable[str]) -> str:
     return max(options, key=lambda v: ROOT_LOGIN_ORDER.index(v) if v in ROOT_LOGIN_ORDER else -1)
 
 
-def _reload_pending(config_files: Sequence[str], pid_files: Sequence[str]) -> bool:
+def _reload_pending(
+    config_files: Sequence[str], pid_files: Sequence[str], *, strict: bool = False
+) -> bool:
     """True when sshd settings were edited after the daemon last read them.
 
     sshd rewrites its PID file on start and on reload. A fresh edit gets a few seconds: a script
-    normally reloads the daemon right after it.
+    normally reloads the daemon right after it. `strict` gives no such time and treats an
+    unknown moment of loading as pending: for answers that would hide a path.
     """
     sources = [Path(path) for path in config_files]
     if SSHD_CONFIG_PATH in config_files:
@@ -688,8 +799,8 @@ def _reload_pending(config_files: Sequence[str], pid_files: Sequence[str]) -> bo
         edited = max(path.stat().st_mtime for path in sources if path.exists())
         loaded = min(Path(path).stat().st_mtime for path in pid_files)
     except (OSError, ValueError):
-        return False
-    return edited > loaded and time.time() - edited > RELOAD_GRACE_SEC
+        return strict
+    return edited > loaded and (strict or time.time() - edited > RELOAD_GRACE_SEC)
 
 
 def query_sshd(
@@ -707,6 +818,7 @@ def query_sshd(
     results: list[dict[str, list[str]]] = []
     pid_files: list[str] = []
     per_user: dict[str, list[dict[str, list[str]]]] = {}
+    refusals: dict[str, set[bool]] = {}
     failed = False
 
     for options in daemons or [()]:
@@ -718,27 +830,41 @@ def query_sshd(
         for raw in base.get("port", []):
             if raw.isdigit() and int(raw) not in state.config_ports:
                 state.config_ports.append(int(raw))
-        config_path = options[options.index("-f") + 1] if "-f" in options else SSHD_CONFIG_PATH
+        config_path = _config_path(options)
         if config_path not in state.config_files:
             state.config_files.append(config_path)
 
         scoped: list[dict[str, list[str]]] = []
         if _config_has_match(config_path):
-            port = base.get("port", ["22"])[0]
-            for account in accounts:
-                for peer_ip, local_ip in connections or [("127.0.0.1", "127.0.0.1")]:
-                    spec = (
-                        f"user={account.user},host={peer_ip},addr={peer_ip},"
-                        f"laddr={local_ip},lport={port}"
+            cases = [
+                (account, peer_ip, local_ip, port)
+                for account in accounts
+                for peer_ip, local_ip in connections or [("127.0.0.1", "127.0.0.1")]
+                for port in _daemon_ports(base)
+            ]
+            specs = [
+                f"user={account.user},host={peer_ip},addr={peer_ip},laddr={local_ip},lport={port}"
+                for account, peer_ip, local_ip, port in cases
+            ]
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                answers = list(pool.map(partial(_effective_sshd, options), specs))
+            for (account, peer_ip, _, _), values in zip(cases, answers, strict=True):
+                if values is not None:
+                    scoped.append(values)
+                    per_user.setdefault(account.user, []).append(values)
+                    refusals.setdefault(account.user, set()).add(
+                        _sshd_refuses(account, values, peer_ip if connections else None)
                     )
-                    values = _effective_sshd(options, spec)
-                    if values is not None:
-                        scoped.append(values)
-                        per_user.setdefault(account.user, []).append(values)
+                else:
+                    refusals.setdefault(account.user, set()).add(False)
         if not scoped:
             scoped = [base]
             for account in accounts:
                 per_user.setdefault(account.user, []).append(base)
+                refusals.setdefault(account.user, set()).update(
+                    _sshd_refuses(account, base, peer_ip)
+                    for peer_ip in [peer for peer, _ in connections] or [None]
+                )
         results += scoped
 
     for user, variants in per_user.items():
@@ -757,6 +883,8 @@ def query_sshd(
         _log_once("sshd", "sshd config changed without reload: settings are reported as unknown")
         return state
 
+    if state.running and not _reload_pending(state.config_files, pid_files, strict=True):
+        state.refused_users = {user for user, answers in refusals.items() if answers == {True}}
     passwords = {_accepts_password(values) for values in results}
     pubkeys = {_flag(values, "pubkeyauthentication", "yes") for values in results}
     root_values = per_user.get("root") or results
@@ -1513,9 +1641,11 @@ class NodeCollector:
             "reported_at": reported_at.isoformat(),
             "listening_services": listening_services,
             "sshd_config": sshd_report(self.sshd, raw_listeners),
-            "authorized_keys": collect_authorized_keys(accounts, self.sshd.key_patterns),
+            "authorized_keys": collect_authorized_keys(
+                accounts, self.sshd.key_patterns, self.sshd.refused_users
+            ),
             "public_key_identities": collect_public_key_identities(self.lab_keys_dir, accounts),
-            "local_accounts": collect_local_accounts(accounts),
+            "local_accounts": collect_local_accounts(accounts, self.sshd.refused_users),
             "peer_reachability": collect_peer_reachability(plan),
             "mgmt_isolation_ok": mgmt_isolation_ok,
             "mgmt_isolation_notes": mgmt_isolation_notes,
