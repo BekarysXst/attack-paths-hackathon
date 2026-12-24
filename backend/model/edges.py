@@ -111,6 +111,10 @@ def short_key(fact: Fact) -> str:
     return key_id if len(key_id) <= 20 else f"{key_id[:19]}…"
 
 
+def _seen_ports(index: FactsIndex, node_id: str) -> str:
+    return ", ".join(str(p) for n, p in sorted(index.services) if n == node_id) or "нет"
+
+
 def _channels(
     index: FactsIndex,
     from_id: str,
@@ -118,13 +122,25 @@ def _channels(
     ports: list[int],
     service_label: str,
     only_network: str | None = None,
+    declared: bool = False,
 ) -> list[_Channel]:
-    """All network routes to the ports that are not refuted by observations."""
+    """All network routes to the ports that are not refuted by observations.
+
+    `declared`: a person named this service in a fact. If the agent does not see the port, the two
+    disagree (a mistyped port, a service that is down): the move stays as conditional, not hidden.
+    """
     result: list[_Channel] = []
     for port in ports:
         service = index.services.get((to_id, port))
-        if service is None and to_id in index.reported_nodes:
+        contradicted = service is None and to_id in index.reported_nodes
+        if contradicted and not declared:
             continue
+        missing_service = f"Не подтверждена открытая служба {service_label} на {to_id}:{port}"
+        if contradicted:
+            missing_service = (
+                f"Агент не видит службу на {to_id}:{port}, хотя она указана в факте (открыты "
+                f"порты: {_seen_ports(index, to_id)}). Проверьте порт или отзовите факт"
+            )
         for net in index.shared_networks(from_id, to_id):
             if only_network is not None and net != only_network:
                 continue
@@ -147,7 +163,7 @@ def _channels(
                 premises.append(
                     Premise(
                         id=f"cond-svc-missing-{to_id}-{port}",
-                        label=f"Не подтверждена открытая служба {service_label} на {to_id}:{port}",
+                        label=missing_service,
                         fact_ids=(),
                         source="auto",
                         satisfied=False,
@@ -573,7 +589,7 @@ def _simulation_edges(index: FactsIndex) -> list[Edge]:
             if from_id == to_id:
                 continue
             ports = [credential_port(fact, "http")]
-            for ch in _channels(index, from_id, to_id, ports, service, only_net):
+            for ch in _channels(index, from_id, to_id, ports, service, only_net, declared=True):
                 edges.append(
                     Edge(
                         mech=f"exploit_simulated_vuln:{to_id}:{priv}:sim:{scenario}",

@@ -286,6 +286,16 @@ class Oracle:
         return _any(ways)
 
     def use_sim(self, v: Sim, a: str) -> Truth:
+        listed = (v.node, v.port) in self.s.apps or any(
+            d.port == v.port for d in self.s.ssh.get(v.node, ())
+        )
+        if not listed:  # the person and the agent disagree about the port
+            common = self._known_on(a) & self._known_on(v.node)
+            for net in common if v.net is None else common & {v.net}:
+                # Neighbours always probe port 22, so there a refusal is on record.
+                if v.port != 22 or self._probe(a, v.node, 22, net) is None:
+                    return None
+            return False
         return _any(
             self.reach(a, v.node, v.port, net) for net in self.s.nets if v.net in (None, net)
         )
@@ -1219,6 +1229,16 @@ def test_calculation_limit_never_hides_reachability_and_shows_only_true_paths() 
         listed, maybe = found_sets(res)
         assert listed and listed <= sure and not maybe
         assert res.count_lower_bound_only == (listed != sure) or listed == sure
+
+
+def test_simulation_on_a_port_the_agent_does_not_see_is_not_silent() -> None:
+    """8080 instead of 8000: zero paths without a word would look like safety."""
+    stand = lab()
+    stand.trusts, stand.groups = [], []
+    stand.sims = [Sim("SIM-APP", "app", 8080, "http", "user")]
+    res = evaluate(stand)
+    assert (res.found_confirmed_count, res.found_conditional_count) == (0, 1)
+    assert "открыты порты: 22, 8000" in res.conditional_paths[0].missing_confirmations[0]
 
 
 def test_interrupted_search_still_offers_a_closing_plan() -> None:
