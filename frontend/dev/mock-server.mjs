@@ -354,6 +354,9 @@ async function handleApi(req, res, url) {
     }
     return send(res, 200, check);
   }
+  if (route === "GET /actions") {
+    return send(res, 200, { enabled: true, items: [], weaknesses: [] });
+  }
   if (route === "GET /snapshots") {
     const goal = url.searchParams.get("goal_id");
     const items = order

@@ -63,8 +63,7 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
       <header className="screen-head">
         <h1>План исправлений</h1>
         <p>
-          Без вашего решения ничего не выполняется. После команд стенд проверится заново, и станет
-          видно, что получилось на самом деле.
+          Без вашего решения ничего не выполняется. После правок стенд проверится заново.
         </p>
       </header>
 
@@ -96,7 +95,7 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
             <p className="muted">
               {manualCount > 0
                 ? `Кнопка выполнит ${countOf(runnable.length, "правку", "правки", "правок")}, остальное делается вручную.`
-                : "Перед запуском покажем точные команды. Их же можно выполнить в терминале."}
+                : "Перед запуском покажем точные команды."}
             </p>
           )}
         </div>
@@ -129,6 +128,7 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
                       ? () => setToRun([measure])
                       : null
                   }
+                  byButton={canRun && runnable.includes(measure)}
                   busy={actions.busy}
                 />
               ))}
@@ -513,6 +513,7 @@ function MeasureCard({
   canOperate,
   onRefused,
   onRun,
+  byButton,
   busy,
 }: {
   measure: RemediationMeasureSpec;
@@ -523,6 +524,8 @@ function MeasureCard({
   onRefused: (message: string) => void;
   /** null — отдельно эту правку с экрана не запустить. */
   onRun: (() => void) | null;
+  /** Правку выполнит кнопка плана, поэтому команду можно убрать в подробности. */
+  byButton: boolean;
   busy: boolean;
 }) {
   const breaks = measure.breaks_operations.map((id) => operationName(id, store.lab));
@@ -540,24 +543,27 @@ function MeasureCard({
                 Закрывает {closes.length === 1 ? "путь" : "пути"} {joinNumbers(closes)}.{" "}
               </strong>
             )}
-            {measure.description}
+            <span className="with-icon">
+              <ToneIcon tone={breaks.length > 0 ? "danger" : "ok"} size={17} />
+              {breaks.length > 0
+                ? `Перестанет работать: ${breaks.join(", ")}`
+                : "Рабочие сервисы не затронет"}
+            </span>
           </p>
         </div>
+        {onRun && (
+          <button type="button" className="btn" disabled={busy} onClick={onRun}>
+            <Play size={17} aria-hidden="true" />
+            Только эту правку
+          </button>
+        )}
       </header>
       {measure.needs_owner_approval && (
         <Notice tone="warn" title="Владелец ещё не согласовал эту меру">
           Она построена по фактам снимка. Перед выполнением получите согласие: {measure.owner}.
         </Notice>
       )}
-      <Instruction label={measureTitle(measure)} text={measure.command_template} />
-      {onRun && (
-        <div>
-          <button type="button" className="btn" disabled={busy} onClick={onRun}>
-            <Play size={17} aria-hidden="true" />
-            Выполнить только эту правку
-          </button>
-        </div>
-      )}
+      {!byButton && <Instruction label={measureTitle(measure)} text={measure.command_template} />}
       {factsToRevoke(measure, store.report?.snapshot.facts ?? []).map((fact) => (
         <RevokeStep
           key={fact.id}
@@ -567,35 +573,35 @@ function MeasureCard({
           onRefused={onRefused}
         />
       ))}
-      <dl className="measure-facts">
-        <div>
-          <dt>
-            <ToneIcon tone={breaks.length > 0 ? "danger" : "ok"} size={17} /> Риск для сервисов
-          </dt>
-          <dd>
-            {breaks.length > 0
-              ? `Перестанет работать: ${breaks.join(", ")}`
-              : humanize(measure.service_risk, store.lab)}
-          </dd>
-        </div>
-        <div>
-          <dt>Как убедиться</dt>
-          <dd>{humanize(measure.verification_step, store.lab)}</dd>
-        </div>
-        <div>
-          <dt>Кто делает</dt>
-          <dd>{measure.owner}</dd>
-        </div>
-      </dl>
       <details>
-        <summary>Как отменить и что проверить заранее</summary>
+        <summary>{byButton ? "Команда, риски и откат" : "Риски и откат"}</summary>
+        <p>{measure.description}</p>
+        {byButton && <Instruction label={measureTitle(measure)} text={measure.command_template} />}
+        <dl className="measure-facts">
+          <div>
+            <dt>Риск для сервисов</dt>
+            <dd>{humanize(measure.service_risk, store.lab)}</dd>
+          </div>
+          <div>
+            <dt>Как убедиться</dt>
+            <dd>{humanize(measure.verification_step, store.lab)}</dd>
+          </div>
+          <div>
+            <dt>Кто делает</dt>
+            <dd>{measure.owner}</dd>
+          </div>
+        </dl>
+        <h3>Как отменить</h3>
         <Instruction label={`откат: ${measureTitle(measure)}`} text={measure.rollback_command} />
         {measure.preconditions.length > 0 && (
-          <ul className="bullets">
-            {measure.preconditions.map((text) => (
-              <li key={text}>{text}</li>
-            ))}
-          </ul>
+          <>
+            <h3>Проверить заранее</h3>
+            <ul className="bullets">
+              {measure.preconditions.map((text) => (
+                <li key={text}>{text}</li>
+              ))}
+            </ul>
+          </>
         )}
       </details>
     </li>
