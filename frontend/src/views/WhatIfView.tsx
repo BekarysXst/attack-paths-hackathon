@@ -70,23 +70,25 @@ export function WhatIfView({ store, actions, canOperate, open }: WhatIfViewProps
       </section>
 
       <div className="foresight-grid">
-        {change && (
-          <Question
-            foresight={foresight}
-            change={change}
-            store={store}
-            onChoose={setChosenId}
-          />
-        )}
         <div className="stack">
-          <Dangerous foresight={foresight} chosen={change?.id ?? null} onChoose={setChosenId} />
-          {foresight.strengthening.length > 0 && <Strengthen foresight={foresight} store={store} />}
+          {change && (
+            <Question
+              foresight={foresight}
+              change={change}
+              store={store}
+              onChoose={setChosenId}
+            />
+          )}
           <DecoyPanel
             store={store}
             actions={actions}
             canOperate={canOperate}
             chokepoints={foresight.closed_now ? foresight.chokepoints : []}
           />
+        </div>
+        <div className="stack">
+          <Dangerous foresight={foresight} chosen={change?.id ?? null} onChoose={setChosenId} />
+          {foresight.strengthening.length > 0 && <Strengthen foresight={foresight} store={store} />}
           <section className="panel">
             <details>
               <summary>Чего этот список не проверяет</summary>

@@ -62,7 +62,7 @@ async function cleanUp() {
   await sleep(2500);
 }
 
-async function juryRound(weakness, label, { confirm = null, onScreen = false } = {}) {
+async function juryRound(weakness, label, { confirm = null, onScreen = false, foreseen = false } = {}) {
   await step(`Раунд «${weakness}» ${label}${onScreen ? ', кнопкой' : ''}`, async () => {
     await tab('Раунд жюри');
     await page.click('Начать', '.round-side button, .intro button');
@@ -79,6 +79,7 @@ async function juryRound(weakness, label, { confirm = null, onScreen = false } =
       const count = await page.evaluate("document.querySelectorAll('[data-round-path-id]').length");
       if (count < 1) throw new Error('путь не нарисован');
       const server = await page.evaluate("document.querySelector('.round-side').innerText.match(/([\\d.,]+) с при лимите/)?.[1]");
+      if (foreseen) await seen('Этот путь был в нашем прогнозе ещё до раунда', 10_000);
       await shot(`round-${label.replace(/\s+/g, '-')}-${weakness}`);
       rounds.push({ weakness, from: label, new_paths: count, after_change_ms: visibleMs, round_sec: server });
       if (onScreen) {
@@ -167,8 +168,39 @@ try {
     await sleep(800);
     await shot('05-compare');
   });
-  await juryRound('copy-key', 'исправленный стенд', { onScreen: true });
-  await juryRound('trust-key', 'исправленный стенд');
+  await step('«Что если»: список изменений, которые снова откроют базу', async () => {
+    await tab('Что если');
+    await seen('Базу снова откроют', 30_000);
+    await seen('Нельзя: до базы откро');
+    await shot('07-what-if');
+    return (await headline()).trim();
+  });
+  await juryRound('copy-key', 'исправленный стенд', { onScreen: true, foreseen: true });
+  await juryRound('trust-key', 'исправленный стенд', { foreseen: true });
+
+  await step('Ключ-приманка: попытка входа поднимает тревогу', async () => {
+    await tab('Что если');
+    await page.click('Положить приманку', '.decoy button');
+    await seen('Лежит на узле', 30_000);
+    const command = await page.evaluate("document.querySelector('.decoy code').textContent.trim()");
+    if (!/^docker exec -u ops lab-[a-z]+ ssh -i [\w./-]+ [\w=./ -]+ root@[\d.]+$/.test(command)) throw new Error(command);
+    const triedAt = Date.now();
+    try {
+      execFileSync('docker', command.split(' ').slice(1), { stdio: 'ignore', timeout: 15_000 });
+      throw new Error('ключ-приманка пустил на узел');
+    } catch (error) {
+      if (error.status !== 255) throw error;
+    }
+    await seen('Тревога: ключом-приманкой пытаются войти', 30_000);
+    const after = ((Date.now() - triedAt) / 1000).toFixed(1);
+    await tab('Пути');
+    await seen('База закрыта в пределах проверенной модели', 40_000);
+    await shot('08-decoy');
+    await tab('Что если');
+    await page.click('Убрать приманку', '.decoy button');
+    await seen('Лучшее место', 30_000);
+    return `тревога через ${after} с`;
+  });
 
   await step('На новую слабость предложена одна правка, после неё база снова закрыта', async () => {
     jury('trust-key');
