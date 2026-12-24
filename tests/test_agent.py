@@ -716,7 +716,8 @@ def test_up_builds_shared_image_once(stub_docker: tuple[Path, dict[str, str], Pa
         ["bash", "scripts/up.sh"], cwd=project, env=env, check=True, capture_output=True, text=True
     ).stdout
     calls = log.read_text(encoding="utf-8").splitlines()
-    assert calls[:2] == ["compose build lab-ws backend frontend", "compose up -d"]
+    assert calls[:2] == ["compose version", "info"], "a missing Docker is reported first"
+    assert calls[2:4] == ["compose build lab-ws backend frontend", "compose up -d"]
     secrets = (project / ".env").read_text(encoding="utf-8")
     assert "http://localhost:5173" in out
     assert re.search(r"Код оператора: \d{6}\n", out)

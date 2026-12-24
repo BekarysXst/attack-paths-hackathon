@@ -9,7 +9,7 @@ source scripts/lab_lib.sh
 TIMEOUT_SEC="${RESET_TIMEOUT_SEC:-60}"
 
 echo "=== Сброс стенда к исходному состоянию ==="
-./scripts/init_env.sh
+bash ./scripts/init_env.sh
 
 # Everything a jury or a measure changes lives in the containers' writable layer and network
 # attachments, so recreating the six nodes brings back the exact baseline.

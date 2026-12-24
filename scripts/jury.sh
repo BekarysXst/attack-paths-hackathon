@@ -102,7 +102,7 @@ main() {
       if [[ "$target" == "all" ]]; then
         local failed=()
         for item in "${WEAKNESSES[@]}"; do
-          "${BASH_SOURCE[0]}" undo "$item" >/dev/null || failed+=("$item")
+          bash "${BASH_SOURCE[0]}" undo "$item" >/dev/null || failed+=("$item")
         done
         if ((${#failed[@]})); then
           echo "Не удалось убрать: ${failed[*]}. Проверьте, что узлы запущены, или выполните scripts/reset_lab.sh" >&2

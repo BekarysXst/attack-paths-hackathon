@@ -1,0 +1,5 @@
+# Скрипты и файлы контейнеров должны оставаться с LF и после клонирования на Windows.
+* text=auto eol=lf
+*.png binary
+*.pdf binary
+*.bin binary

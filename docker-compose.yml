@@ -235,7 +235,7 @@ services:
     image: attack-paths-backend:latest
     # The UI reaches the API through nginx; direct access stays on this machine.
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     environment:
       LAB_MODE: lab
       AUTO_REMEDIATE: "false"
@@ -262,7 +262,7 @@ services:
       dockerfile: Dockerfile
     image: attack-paths-frontend:latest
     ports:
-      - "5173:80"
+      - "${UI_PORT:-5173}:80"
     depends_on:
       - backend
     networks:
