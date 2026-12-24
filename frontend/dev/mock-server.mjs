@@ -3,7 +3,7 @@
  * В сборку не входит.  node dev/mock-server.mjs [порт] [сценарий]
  *
  * Сценарии: base, carry, bypass, fixed, changed, conditional, incomplete, ops_failed,
- * baseline_failed, empty. Переключение на ходу:
+ * baseline_failed, empty, alarm. Переключение на ходу:
  *   POST /__mock/scenario/<имя>   POST /__mock/code/<код|off>   POST /__mock/down/<мс>
  *   POST /__mock/round/<new_path|no_path>
  */
@@ -21,6 +21,7 @@ const baseLab = load("lab.json");
 const DEV_KEY = "SHA256:UFB2FbWwZylA3F7gA3hkuZj6NK9yxFNtM1QDtEQgbUs";
 
 let scenario = process.argv[3] ?? "base";
+const startedAt = Date.now();
 let operatorCode = null;
 let downUntil = 0;
 let roundMode = "new_path";
@@ -44,6 +45,7 @@ const FIXTURE = {
   fixed: "fixed",
   ops_failed: "fixed",
   conditional: "fixed",
+  alarm: "fixed",
   round_no_path: "fixed",
   round_new_path: "jury",
 };
@@ -228,6 +230,9 @@ function lab() {
   const latest = order[0] ?? null;
   const silent = scenario === "incomplete" || scenario === "data_incomplete" ? ["app"] : [];
   out.schema_version = "1.1.0";
+  out.decoys = scenario === "alarm"
+    ? { planted_node_ids: ["app"], alarms: [{ id: "alarm-1", kind: "used", decoy_node_id: "app", seen_node_id: "db", source_node_id: "app", source_ip: "172.30.0.14", user: "root", attempts: 1, first_at: iso(startedAt), last_at: iso(startedAt) }] }
+    : { planted_node_ids: [], alarms: [] };
   out.latest_snapshot_id = latest;
   out.latest_complete_snapshot_id = latest;
   out.active_round_id = round && ["running", "awaiting_render"].includes(round.status) ? round.id : null;

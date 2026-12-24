@@ -290,6 +290,14 @@ button.node:hover { border-color: var(--accent); }
 .strengthen { display: grid; gap: 12px; margin-top: 10px; font-size: 15px; }
 .strengthen strong, .strengthen li > span { display: block; }
 
+/* Приманка */
+.alarm { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--danger); color: #fff; }
+.alarm > div { flex: 1; min-width: 0; }
+.alarm strong { display: block; font-size: 22px; line-height: 1.2; }
+.alarm .btn { color: var(--text); }
+.decoy, .decoy-planted { display: grid; gap: 8px; justify-items: start; }
+.decoy .command, .decoy details { width: 100%; }
+
 /* До и после */
 .pick-pair { display: flex; gap: 20px; flex-wrap: wrap; }
 .pick-pair label { display: flex; align-items: center; gap: 8px; font-weight: 600; }

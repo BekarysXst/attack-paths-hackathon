@@ -2,9 +2,11 @@ import { ArrowRight, ShieldPlus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { ForesightChange, ForesightKind, ForesightResponse } from "../api/types";
 import type { ViewId } from "../App";
+import { DecoyPanel } from "../components/Decoy";
 import { PathSteps } from "../components/PathSteps";
 import { StandDiagram } from "../components/StandDiagram";
 import { Command, Empty, Notice, ToneIcon } from "../components/ui";
+import type { ActionsStore } from "../hooks/useActions";
 import type { LabStore } from "../hooks/useLab";
 import { useForesight, useForesightPaths } from "../hooks/useForesight";
 import { answerFor, CHANGE_KINDS, foresightHeadline, openingGroups } from "../lib/foresight";
@@ -13,11 +15,13 @@ import { humanize, measuresById, pathTitle } from "../lib/words";
 
 interface WhatIfViewProps {
   store: LabStore;
+  actions: ActionsStore;
+  canOperate: boolean;
   open: (view: ViewId) => void;
 }
 
 /** Админ спрашивает до изменения: «можно ли?» Ответ считает та же модель на копии данных. */
-export function WhatIfView({ store, open }: WhatIfViewProps) {
+export function WhatIfView({ store, actions, canOperate, open }: WhatIfViewProps) {
   const { report } = store;
   const loaded = useForesight(report?.snapshot_id ?? null);
   // Пока считается прогноз для нового снимка, прежний остаётся на экране: список не прыгает.
@@ -77,6 +81,12 @@ export function WhatIfView({ store, open }: WhatIfViewProps) {
         <div className="stack">
           <Dangerous foresight={foresight} chosen={change?.id ?? null} onChoose={setChosenId} />
           {foresight.strengthening.length > 0 && <Strengthen foresight={foresight} store={store} />}
+          <DecoyPanel
+            store={store}
+            actions={actions}
+            canOperate={canOperate}
+            chokepoints={foresight.closed_now ? foresight.chokepoints : []}
+          />
           <section className="panel">
             <details>
               <summary>Чего этот список не проверяет</summary>

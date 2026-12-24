@@ -1,4 +1,5 @@
 import { Component, ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { DecoyAlarms } from "./components/Decoy";
 import { OperatorCodeDialog } from "./components/OperatorCodeDialog";
 import { RoundStrip } from "./components/RoundTimer";
 import { TopBar } from "./components/TopBar";
@@ -93,6 +94,7 @@ export function App() {
       {roundReading && isRoundActive(roundReading.round) && view !== "round" && (
         <RoundStrip reading={roundReading} store={store} onOpen={openRound} />
       )}
+      <DecoyAlarms store={store} />
       <main id="main" ref={main} tabIndex={-1}>
         {identity.notice && (
           <Notice tone="warn" title={identity.notice} onClose={identity.clearNotice} live="alert" />
@@ -121,7 +123,14 @@ export function App() {
           {view === "compare" && (
             <CompareView store={store} canOperate={identity.canOperate} open={open} />
           )}
-          {view === "whatif" && <WhatIfView store={store} open={open} />}
+          {view === "whatif" && (
+            <WhatIfView
+              store={store}
+              actions={actions}
+              canOperate={identity.canOperate}
+              open={open}
+            />
+          )}
           {view === "round" && (
             <RoundView
               store={store}

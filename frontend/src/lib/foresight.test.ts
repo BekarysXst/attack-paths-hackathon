@@ -28,6 +28,7 @@ function response(extra: Partial<ForesightResponse>): ForesightResponse {
     opening_count: 13,
     items: [],
     strengthening: [],
+    chokepoints: [],
     ...extra,
   };
 }

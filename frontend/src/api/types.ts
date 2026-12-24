@@ -549,6 +549,11 @@ export interface ForesightStrengthening {
   opening_after: number;
 }
 
+export interface ForesightChokepoint {
+  node_id: string;
+  changes_count: number;
+}
+
 export interface ForesightResponse {
   snapshot_id: string;
   goal_id: string;
@@ -558,6 +563,7 @@ export interface ForesightResponse {
   opening_count: number;
   items: ForesightChange[];
   strengthening: ForesightStrengthening[];
+  chokepoints: ForesightChokepoint[];
 }
 
 export interface ForesightPathsResponse {
@@ -585,6 +591,25 @@ export interface LiveState {
   changes_count: number;
 }
 
+export interface DecoyAlarm {
+  id: string;
+  /** used — ключом пробовали войти, copied — его нашли на другом узле. */
+  kind: "used" | "copied";
+  decoy_node_id: string;
+  seen_node_id: string;
+  source_node_id: string | null;
+  source_ip: string | null;
+  user: string;
+  attempts: number;
+  first_at: string;
+  last_at: string;
+}
+
+export interface DecoyState {
+  planted_node_ids: string[];
+  alarms: DecoyAlarm[];
+}
+
 export interface LabSummaryResponse {
   schema_version: string;
   inventory_version: string;
@@ -607,6 +632,7 @@ export interface LabSummaryResponse {
   active_round_id: string | null;
   operator_code_required?: boolean;
   live?: LiveState | null;
+  decoys?: DecoyState;
 }
 
 export interface CheckCreateRequest {
@@ -708,7 +734,7 @@ export interface SnapshotListResponse {
   items: SnapshotListItem[];
 }
 
-export type ActionKind = "measure" | "weakness" | "undo" | "restore";
+export type ActionKind = "measure" | "weakness" | "decoy" | "undo" | "restore";
 export type ActionStatus = "running" | "done" | "failed";
 
 /** Экран называет, что сделать. Саму команду он не передаёт: её берёт сервер. */
