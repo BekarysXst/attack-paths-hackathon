@@ -327,6 +327,11 @@ class AgentTask(StrictModel):
     id: str
     tool: Literal["remediate", "weakness"]
     args: list[str]
+    expires_in_sec: float | None = Field(
+        default=None,
+        ge=0,
+        description="Через сколько секунд узел уже не должен начинать команду",
+    )
 
 
 class AgentTasksResponse(StrictModel):

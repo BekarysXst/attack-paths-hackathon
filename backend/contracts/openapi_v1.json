@@ -353,6 +353,19 @@
             "title": "Args",
             "type": "array"
           },
+          "expires_in_sec": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Через сколько секунд узел уже не должен начинать команду",
+            "title": "Expires In Sec"
+          },
           "id": {
             "title": "Id",
             "type": "string"
