@@ -38,6 +38,8 @@ if [[ -f /etc/lab-node/init.sh && ! -f "$SEEDED" ]]; then
   fi
   echo "[entrypoint] Running /etc/lab-node/init.sh"
   bash /etc/lab-node/init.sh
+  # Rejected keys are logged with their fingerprints: this is how a decoy key raises an alarm.
+  echo "LogLevel VERBOSE" > /etc/ssh/sshd_config.d/90-lab-log.conf
   touch "$SEEDED"
 fi
 
@@ -47,7 +49,7 @@ case "${ENABLE_SSHD,,}" in
   true|1|yes)
     if ! pgrep -x sshd >/dev/null 2>&1; then
       sshd -t
-      /usr/sbin/sshd
+      /usr/sbin/sshd -E /var/log/lab-sshd.log
       echo "[entrypoint] sshd started"
     fi
     ;;

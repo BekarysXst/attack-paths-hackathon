@@ -26,6 +26,8 @@ usage() {
   unlock-account <user>           Вернуть вход учётной записи
   restrict-ssh <user|core>        Не принимать SSH из указанной сети
   restore-ssh <user|core>         Снова принимать SSH из указанной сети
+  plant-decoy                     Положить ключ-приманку: он никуда не пускает
+  remove-decoy                    Убрать ключ-приманку
 
 Меры базового каталога:
   restrict-ssh-user, restore-ssh-user            SSH из сети user
@@ -68,7 +70,7 @@ reload_sshd() {
     pkill -HUP -x sshd || true
     sleep 0.2
   elif [[ "${1:-}" == "start" ]]; then
-    /usr/sbin/sshd
+    /usr/sbin/sshd -E /var/log/lab-sshd.log
   else
     say "sshd не запущен: настройка вступит в силу при запуске"
     return 0
@@ -285,6 +287,39 @@ cmd_unlock_account() {
   say "Вход учётной записи $user возвращён"
 }
 
+# The decoy is a real key pair that no node trusts. The root-only mark tells the agent which key it
+# is; for anyone who got in as ops it looks like the most valuable file on the node.
+DECOY_KEY="/home/ops/.ssh/id_ed25519_db_admin"
+DECOY_MARK="$LAB_KEYS_DIR/decoys/db_admin.pub"
+
+cmd_plant_decoy() {
+  if [[ -f "$DECOY_KEY" && -f "$DECOY_MARK" ]]; then
+    say "Ключ-приманка уже лежит на узле"
+    return 0
+  fi
+  [[ ! -e "$DECOY_KEY" ]] || die "Файл $DECOY_KEY уже есть и создан не этой командой"
+  install -d -m 0700 "$LAB_KEYS_DIR/decoys"
+  install -d -o ops -g ops -m 0700 /home/ops/.ssh
+  local tmp
+  tmp="$(mktemp -d)"
+  ssh-keygen -q -t ed25519 -N "" -C "db-admin@edu" -f "$tmp/key"
+  # The mark comes first: the agent must never see the key as an ordinary one.
+  install -m 0600 "$tmp/key.pub" "$DECOY_MARK"
+  install -o ops -g ops -m 0644 "$tmp/key.pub" "$DECOY_KEY.pub"
+  install -o ops -g ops -m 0600 "$tmp/key" "$DECOY_KEY"
+  rm -rf "$tmp"
+  say "Ключ-приманка положен. Ему не доверяет ни один узел"
+}
+
+cmd_remove_decoy() {
+  if [[ ! -f "$DECOY_MARK" ]]; then
+    say "Ключа-приманки на узле нет"
+    return 0
+  fi
+  rm -f "$DECOY_KEY" "$DECOY_KEY.pub" "$DECOY_MARK"
+  say "Ключ-приманка убран"
+}
+
 cmd_revoke_bak_root_key() {
   local pub_file="$LAB_KEYS_SRC_DIR/bak.pub"
   [[ -f "$pub_file" ]] || pub_file="$LAB_KEYS_DIR/bak-root.pub"
@@ -432,6 +467,8 @@ main() {
     unlock-account) cmd_unlock_account "$1" ;;
     restrict-ssh) cmd_restrict_ssh "$1" ;;
     restore-ssh) cmd_restore_ssh "$1" ;;
+    plant-decoy) cmd_plant_decoy ;;
+    remove-decoy) cmd_remove_decoy ;;
     restrict-ssh-user) cmd_restrict_ssh user ;;
     restore-ssh-user) cmd_restore_ssh user ;;
     revoke-bak-root-key) cmd_revoke_bak_root_key ;;
