@@ -89,6 +89,29 @@ def _password_suggestions(
     return suggestions
 
 
+def _declared_password_logins(inventory: InventoryConfig) -> set[tuple[str, str]]:
+    """(node, account) pairs whose shared password the lab owner declared from the start."""
+    return {
+        (node_id, str(spec.attributes.get("target_user")))
+        for spec in inventory.baseline_declarative_facts
+        if spec.fact_type == FactType.PASSWORD_REUSE
+        for node_id in [spec.node_id, spec.target_node_id, *(spec.attributes.get("nodes") or [])]
+        if node_id
+    }
+
+
+def _password_opens(account: Fact, ssh_facts: Sequence[Fact]) -> bool:
+    """True when the account certainly may log in to SSH with a password now."""
+    if account.attributes.get("pwd_login") == "locked":
+        return False
+    is_root = account.attributes.get("user") == "root"
+    return any(
+        f.attributes.get("password_authentication") is True
+        and (not is_root or f.attributes.get("permit_root_login") == "yes")
+        for f in ssh_facts
+    )
+
+
 def _new_account_items(
     inventory: InventoryConfig,
     snapshot: Snapshot,
@@ -96,16 +119,21 @@ def _new_account_items(
     ssh_by_node: dict[str, list[Fact]],
 ) -> list[AttentionItem]:
     groups = [f for f in facts if f.fact_type == FactType.PASSWORD_REUSE]
+    declared = _declared_password_logins(inventory)
+    start = inventory.lab.start.node_id
     items: list[AttentionItem] = []
     for account in facts:
         attrs = account.attributes
-        if (
-            account.fact_type != FactType.LOCAL_ACCOUNT
-            or attrs.get("expected") is not False
-            or attrs.get("login_shell") is False
-        ):
+        if account.fact_type != FactType.LOCAL_ACCOUNT or attrs.get("login_shell") is False:
             continue
         node_id, user = account.node_id, str(attrs["user"])
+        expected = attrs.get("expected") is not False
+        if expected and (
+            node_id == start
+            or (node_id, user) in declared
+            or not _password_opens(account, ssh_by_node.get(node_id, []))
+        ):
+            continue  # a regular account asks only when its password login was not declared
         already_answered = any(
             g.attributes.get("target_user") == user and node_id in _group_nodes(g) for g in groups
         )
@@ -115,10 +143,14 @@ def _new_account_items(
         admin = " с правами администратора" if attrs.get("is_admin") is True else ""
         password_login = _ssh_password_state(ssh_by_node.get(node_id, []))
         locked = attrs.get("pwd_login") == "locked"
+        reason = (
+            "Это штатная запись, но в исходном описании стенда вход по паролю для неё закрыт."
+            if expected
+            else "Её нет в списке штатных записей узла."
+        )
         details = (
-            "Её нет в списке штатных записей узла. Если её пароль совпадает с паролем на другом "
-            "узле, может появиться новый путь. Приложение пароли не проверяет, совпадение "
-            "подтверждает владелец стенда."
+            f"{reason} Если её пароль совпадает с паролем на другом узле, может появиться новый "
+            "путь. Приложение пароли не проверяет, совпадение подтверждает владелец стенда."
         )
         if locked:
             details += " Вход по паролю для этой записи сейчас закрыт."
@@ -134,7 +166,11 @@ def _new_account_items(
                 id=f"att-account-{node_id}-{_short(user)}",
                 kind="new_account",
                 node_id=node_id,
-                title=f"На узле {node_id} новая учётная запись {user}{admin}",
+                title=(
+                    f"На узле {node_id} открыт вход по паролю для записи {user}{admin}"
+                    if expected
+                    else f"На узле {node_id} новая учётная запись {user}{admin}"
+                ),
                 details=details,
                 fact_ids=[account.id, *(f.id for f in ssh_by_node.get(node_id, []))],
                 suggested_facts=_password_suggestions(

@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from test_actions import CODE, NODES, ON, PUBLIC_KEY, TOKENS, _answer, _latest, _start, _tasks
-from test_api import OPERATOR_HEADERS, MockOpsRunner
+from test_api import OPERATOR_HEADERS, MockOpsRunner, _push_baseline_six_nodes
 from test_audit_api import (
     QUIET,
     JsonDict,
@@ -24,6 +24,7 @@ from test_audit_api import (
     _clean_baseline,
     _lab,
     _node_report,
+    _report_after_check,
     _start_round,
     _ws_report,
     inv,
@@ -441,3 +442,59 @@ def test_neighbours_probe_a_node_connected_to_a_new_network(
         client.post(REPORTS, json=foreign)
         ack = client.post(REPORTS, json=_node_report(inv, "ws")).json()
         assert all(t["addresses"] == {} for t in ack["probe_targets"]), "only lab addresses"
+
+
+# --------------------------------------------------------------- password of a regular account
+
+
+def _regular(inv: InventoryConfig, node: str, *, password: bool, state: str) -> JsonDict:
+    return {
+        **_node_report(inv, node),
+        "listening_services": [
+            {"port": 22, "service": "ssh", "bind_address": "0.0.0.0", "zones": ["user"]}
+        ],
+        "sshd_config": {
+            "running": True,
+            "ports": [22],
+            "password_authentication": password,
+            "permit_root_login": "prohibit-password",
+            "pubkey_authentication": True,
+        },
+        "local_accounts": [
+            {"user": "ops", "pwd_login": state},
+            {"user": "root", "is_admin": True, "pwd_login": "enabled"},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("node", "password", "state", "asked"),
+    [
+        ("app", True, "enabled", True),
+        ("app", False, "enabled", False),
+        ("app", True, "locked", False),
+        ("bak", True, "enabled", False),  # declared by the lab owner from the start
+        ("ws", True, "enabled", False),  # the intruder is already there
+    ],
+)
+def test_regular_account_that_got_a_password_login_raises_a_question(
+    tmp_path: Path, inv: InventoryConfig, node: str, password: bool, state: str, asked: bool
+) -> None:
+    with _lab(tmp_path) as (client, _):
+        _push_baseline_six_nodes(client, inv)
+        client.post(REPORTS, json=_regular(inv, node, password=password, state=state))
+
+        def questions() -> list[JsonDict]:
+            report = _report_after_check(client)
+            return [i for i in report["attention_items"] if i["kind"] == "new_account"]
+
+        found = questions()
+        titles = [i["title"] for i in found]
+        expected = [f"На узле {node} открыт вход по паролю для записи ops"] if asked else []
+        assert titles == expected
+        if asked:
+            answer = next(s for s in found[0]["suggested_facts"] if "dev" in s["button_label"])
+            body = {k: v for k, v in answer.items() if k != "button_label"} | {"author": "operator"}
+            created = client.post("/api/v1/facts", json=body, headers=OPERATOR_HEADERS)
+            assert created.status_code == 200, created.text
+            assert questions() == []
