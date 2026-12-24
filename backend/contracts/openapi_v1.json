@@ -274,7 +274,7 @@
             "items": {
               "$ref": "#/components/schemas/RejectedKeyReport"
             },
-            "maxItems": 50,
+            "maxItems": 200,
             "title": "Rejected Keys",
             "type": "array"
           },
