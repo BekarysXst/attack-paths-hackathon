@@ -184,7 +184,7 @@ export function Stage({ store, view, hidden }: { store: LabStore; view: string; 
       <button
         type="button"
         className="btn stage-switch"
-        onClick={() => setFlat(!flat)}
+        onClick={() => setFlat(!flat, true)}
         title={flat ? "Показать объёмную сцену" : "Показать плоскую схему"}
       >
         {flat ? <Box size={17} aria-hidden="true" /> : <Waypoints size={17} aria-hidden="true" />}

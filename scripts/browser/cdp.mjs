@@ -5,13 +5,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const CHROME = process.env.CHROME_BIN ?? 'google-chrome-stable';
+// Как у зрителя: сцену рисует видеокарта. NO_GPU=1 проверяет машину без неё.
+const GPU = process.env.NO_GPU
+  ? ['--disable-gpu']
+  : ['--enable-gpu', '--ignore-gpu-blocklist', '--use-angle=gl-egl'];
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function openPage(url, { width = 1366, height = 768 } = {}) {
   const profile = mkdtempSync(join(tmpdir(), 'ap-browser-'));
   const chrome = spawn(
     CHROME,
-    ['--headless=new', '--remote-debugging-pipe', '--no-first-run', '--disable-gpu',
+    ['--headless=new', '--remote-debugging-pipe', '--no-first-run', ...GPU,
       '--hide-scrollbars', `--user-data-dir=${profile}`, `--window-size=${width},${height}`],
     { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] },
   );

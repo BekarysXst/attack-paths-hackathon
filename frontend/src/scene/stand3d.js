@@ -14,6 +14,10 @@ export function createStand(host, { nodes, onPick, onHover = () => {}, onLost = 
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false; // тени пересчитываем, только когда что-то сдвинулось
+  const gl = renderer.getContext();
+  const software = /swiftshader|llvmpipe|software|basic render/i.test(String(gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER)));
+  if (software) renderer.setPixelRatio(0.75);
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = 0.98;
   renderer.domElement.className = 'stage';
@@ -225,10 +229,10 @@ export function createStand(host, { nodes, onPick, onHover = () => {}, onLost = 
     const shieldIds = (state.shields ?? []).map((s) => s.id + s.a);
     const sig = JSON.stringify([next.lines, next.carries, next.shields.map((s) => s.id + s.a)]);
     if (sig !== signature) {
-      signature = sig; born = performance.now();
+      signature = sig; born = moved = performance.now();
       rebuild({ ...next, shields: next.shields.map((s) => ({ ...s, old: shieldIds.includes(s.id + s.a) })) });
     }
-    if (next.decoy !== state.decoy) setDecoy(next.decoy);
+    if (next.decoy !== state.decoy) { moved = performance.now(); setDecoy(next.decoy); }
     state = next; mode = next.mode;
     ringMat.color.set(mode === 'open' ? '#ff3b2e' : mode === 'closed' ? '#1fd48a' : mode === 'warn' ? '#ffb020' : '#8a7bff'); ringMat.emissive.copy(ringMat.color);
     dome.material.color.copy(ringMat.color);
@@ -253,7 +257,7 @@ export function createStand(host, { nodes, onPick, onHover = () => {}, onLost = 
   function stop() { if (!play) return; play = null; ghost.visible = false; mark(state.hot ?? []); }
 
   const camera = new THREE.PerspectiveCamera(26, 1, 1, 120);
-  const look = V(0.35, 0.2, 0.1), lookAt = look.clone(), base = { yaw: -0.13, pitch: 0.92, dist: 30 }, cur = { yaw: -0.5, pitch: 0.5, dist: 44 }, drag = { yaw: 0, pitch: 0 };
+  const look = V(0.35, 0.2, 0.1), lookAt = look.clone(), base = { yaw: -0.13, pitch: 0.92, dist: 30 }, cur = { yaw: -0.5, pitch: 0.5, dist: 44 }, drag = { yaw: 0, pitch: 0, on: false };
   let W = 1, H = 1, shift = 430;
   function resize() {
     W = host.clientWidth || 1; H = host.clientHeight || 1;
@@ -280,28 +284,31 @@ export function createStand(host, { nodes, onPick, onHover = () => {}, onLost = 
     if (down) {
       const dx = e.clientX - down.x, dy = e.clientY - down.y;
       if (Math.hypot(dx, dy) > 5) down.moved = true;
-      if (down.moved) { drag.yaw = THREE.MathUtils.clamp(down.yaw - dx * 0.004, -0.9, 0.9); drag.pitch = THREE.MathUtils.clamp(down.pitch + dy * 0.003, -0.42, 0.5); el.style.cursor = 'grabbing'; }
+      if (down.moved) { drag.on = true; drag.yaw = THREE.MathUtils.clamp(down.yaw - dx * 0.004, -0.9, 0.9); drag.pitch = THREE.MathUtils.clamp(down.pitch + dy * 0.003, -0.42, 0.5); el.style.cursor = 'grabbing'; }
       return;
     }
     const p = pick(e), k = p ? p.join() : '';
     el.style.cursor = p ? 'pointer' : 'grab';
     if (k !== hover) { hover = k; onHover(p?.[0] ?? null, p?.[1] ?? null); }
   });
-  el.addEventListener('pointerup', (e) => { if (down && !down.moved) { const p = pick(e); onPick(p?.[0] ?? null, p?.[1] ?? null); } down = null; el.style.cursor = 'grab'; });
+  el.addEventListener('pointerup', (e) => { if (down && !down.moved) { const p = pick(e); onPick(p?.[0] ?? null, p?.[1] ?? null); } down = null; drag.on = false; el.style.cursor = 'grab'; });
   el.addEventListener('dblclick', () => { drag.yaw = drag.pitch = 0; });
 
   const v = V(0, 0, 0);
   const place = (node, p) => { v.copy(p).project(camera); node.style.transform = `translate(${((v.x + 1) / 2) * W}px,${((1 - v.y) / 2) * H}px) translate(-50%,-50%)`; };
-  let raf = 0, last = performance.now(), slow = 16, eased = last, quality = 2;
-  let settled = false;
+  let raf = 0, last = performance.now(), slow = 16, eased = last, quality = software ? 0 : 2, drawn = 0, moved = last;
+  const gap = () => (software ? 110 : play || drag.on ? 0 : 22); // без видеокарты бережём процессор
+  let settled = false, lastHover = '', lastOpen = null;
   function frame(now) {
     raf = requestAnimationFrame(frame);
     if (!host.clientWidth || !state.lines) { last = now; return; } // сцена скрыта: видеокарту не занимаем
+    if (now - drawn < gap()) return;
+    drawn = now;
     slow = slow * 0.95 + Math.min(now - last, 400) * 0.05;
-    if (slow > 42 && now - eased > 2500) { // слабая машина: сначала чёткость, затем тени
+    if (quality > 0 && slow > 45 && now - eased > 2500) { // слабая машина: сначала чёткость, затем тени
       eased = now; quality -= 1; slow = 16;
       if (quality === 1) { renderer.setPixelRatio(1); resize(); }
-      if (quality === 0) { renderer.shadowMap.autoUpdate = false; renderer.setPixelRatio(0.75); resize(); }
+      if (quality === 0) { renderer.setPixelRatio(0.75); resize(); }
     }
     const dt = Math.min((now - last) / 1000, 0.5); last = now;
     const k = still || !settled ? 1 : 1 - Math.exp(-dt * 5); // первый кадр сразу на месте: цели не уезжают из-под мыши
@@ -341,6 +348,8 @@ export function createStand(host, { nodes, onPick, onHover = () => {}, onLost = 
         if (play.wait && now - play.wait > 900) { play.i += 1; play.t0 = now; play.wait = 0; }
       } else if (now - play.t0 > 700) { const done = play.onStep; stop(); done(-1); }
     }
+    if (hover !== lastHover || state.open !== lastOpen) { lastHover = hover; lastOpen = state.open; moved = now; }
+    if (now - moved < 2600 || play || (decoy && quality > 0)) renderer.shadowMap.needsUpdate = true;
     renderer.render(scene, camera);
   }
   resize(); raf = requestAnimationFrame(frame);
