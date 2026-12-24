@@ -10,7 +10,7 @@ from test_api import OPERATOR_HEADERS, ROOT_DIR, load_inventory_config
 from test_audit_api import _app_report, _clean_baseline, _lab, _push, _start_round, _ws_report
 
 from backend.api import report_builder, rounds
-from backend.contracts import ModelEvaluationResult
+from backend.contracts import ModelEvaluationResult, load_weights_config
 from backend.model import evaluate_model
 
 
@@ -66,3 +66,39 @@ def test_report_says_how_many_paths_are_shown(
     assert total > 1 and summary.shown_confirmed_count == 1
     assert f"Показаны 1 самых простых путей из {at_least}{total}" in summary.subheadline
     assert ("не менее" in summary.headline) == bool(at_least)
+
+
+def test_foresight_does_not_depend_on_the_list_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Old paths cut from the list are not new, a new path cut from it is not lost."""
+    from test_foresight import _real
+
+    from backend.plans import find_foreseen, foresee, foresight, paths_after_change
+
+    inv = load_inventory_config(ROOT_DIR / "config" / "inventory.yaml")
+    weights = load_weights_config(ROOT_DIR / "config" / "weights.yaml")
+    before, after = _real("stand_before_web_core"), _real("stand_after_web_core")
+    ids = [
+        set(
+            evaluate_model(
+                inventory=inv, weights=weights, facts=s.facts, goal_id=s.goal_id
+            ).confirmed_path_ids
+        )
+        for s in (before, after)
+    ]
+    change = "join_network.web.core"
+
+    def answers() -> tuple[Any, Any, Any]:
+        same: dict[str, Any] = {"inventory": inv, "weights": weights}
+        found, *counts = find_foreseen(
+            **same, before=before, after=after, new_path_ids=ids[1] - ids[0]
+        )
+        return (
+            foresee(**same, snapshot=before),
+            paths_after_change(**same, snapshot=before, change_id=change),
+            ([c.id for c in found], counts),
+        )
+
+    full = answers()
+    assert full[1] and full[2][0] == [change]
+    monkeypatch.setattr(foresight, "evaluate_model", _shows_nothing)
+    assert answers() == full
