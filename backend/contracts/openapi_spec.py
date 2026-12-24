@@ -10,9 +10,15 @@ from fastapi import FastAPI, Query
 
 from backend.contracts.agent import AgentNodeReport
 from backend.contracts.api import (
+    ActionCreateRequest,
+    ActionsResponse,
     AgentReportAckResponse,
+    AgentTaskAck,
+    AgentTaskResult,
+    AgentTasksResponse,
     CheckCreateRequest,
     FactsListResponse,
+    LabAction,
     LabSummaryResponse,
     ManualFactCreateRequest,
     ManualFactRevokeRequest,
@@ -147,6 +153,26 @@ def build_contract_app() -> FastAPI:
         responses=err_responses,
     )
     def ingest_agent_report(body: AgentNodeReport) -> Any:  # pragma: no cover
+        raise NotImplementedError
+
+    @app.get(f"{API_PREFIX}/actions", response_model=ActionsResponse, responses=err_responses)
+    def list_actions() -> Any:  # pragma: no cover
+        raise NotImplementedError
+
+    @app.post(f"{API_PREFIX}/actions", response_model=LabAction, responses=err_responses)
+    def start_action(body: ActionCreateRequest) -> Any:  # pragma: no cover
+        raise NotImplementedError
+
+    @app.get(
+        f"{API_PREFIX}/agent/tasks", response_model=AgentTasksResponse, responses=err_responses
+    )
+    def take_agent_tasks(node_id: str) -> Any:  # pragma: no cover
+        raise NotImplementedError
+
+    @app.post(
+        f"{API_PREFIX}/agent/tasks/result", response_model=AgentTaskAck, responses=err_responses
+    )
+    def finish_agent_task(body: AgentTaskResult) -> Any:  # pragma: no cover
         raise NotImplementedError
 
     return app

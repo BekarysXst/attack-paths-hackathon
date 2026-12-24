@@ -56,6 +56,8 @@ MAX_KEY_FILES_PER_ACCOUNT = 64
 MIN_REPORT_GAP_SEC = 1.0
 WATCH_TICK_SEC = 1.0
 RETRY_AFTER_FAILURE_SEC = 3.0
+TASK_POLL_SEC = 1.0
+TASK_TIMEOUT_SEC = 20.0
 
 PROBE_PORTS: tuple[tuple[int, str], ...] = (
     (22, "ssh"),
@@ -1520,6 +1522,186 @@ class AgentRunner:
                 self.sleep(max(0.01, min(due, wake_at) - now))
 
 
+def _words(*names: str) -> re.Pattern[str]:
+    return re.compile("|".join(re.escape(name) for name in names))
+
+
+_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+_FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
+_NETWORK = _words("user", "core")
+
+# The only commands this node runs for the operator. The server cannot widen this list:
+# whatever it sends is matched here word by word and started without a shell.
+ALLOWED_TASKS: dict[str, tuple[str, tuple[tuple[re.Pattern[str], ...], ...]]] = {
+    "remediate": (
+        "/usr/local/bin/lab-remediate.sh",
+        (
+            (_words("revoke-key", "restore-key"), _USER, _FINGERPRINT),
+            (_words("lock-account", "unlock-account"), _USER),
+            (_words("restrict-ssh", "restore-ssh"), _NETWORK),
+            (
+                _words(
+                    "disable-ssh-password-auth",
+                    "enable-ssh-password-auth",
+                    "restrict-ssh-user",
+                    "restore-ssh-user",
+                    "revoke-bak-root-key",
+                    "restore-bak-root-key",
+                    "revoke-ws-key",
+                    "restore-ws-key",
+                    "patch-sim-web-01",
+                    "restore-sim-web-01",
+                    "remove-web-app-cred",
+                    "restore-web-app-cred",
+                ),
+            ),
+        ),
+    ),
+    "weakness": (
+        "/usr/local/bin/lab-weakness.sh",
+        (
+            (
+                _words("apply", "undo"),
+                _words("trust-key", "new-account", "ssh-port", "from-limit", "open-key-web"),
+            ),
+            (_words("apply"), _words("copy-key-source")),
+            (
+                _words("apply"),
+                _words("copy-key-target"),
+                _words("ssh-ed25519"),
+                re.compile(r"[A-Za-z0-9+/=]{68}"),
+                _words("jury-copied-key"),
+            ),
+            (_words("undo"), _words("copy-key-source", "copy-key-target")),
+        ),
+    ),
+}
+
+
+def task_argv(task: Any) -> list[str] | None:
+    """Command line of an operator task, or None if this node does not allow it."""
+    if not isinstance(task, dict):
+        return None
+    tool, args = task.get("tool"), task.get("args")
+    if not isinstance(tool, str) or tool not in ALLOWED_TASKS:
+        return None
+    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+        return None
+    program, forms = ALLOWED_TASKS[tool]
+    for form in forms:
+        if len(form) == len(args) and all(
+            pattern.fullmatch(arg) for pattern, arg in zip(form, args, strict=True)
+        ):
+            return [program, *args]
+    return None
+
+
+def run_task(task: Any) -> tuple[bool, str]:
+    """Run one allowed task; return success and the last line of its output."""
+    argv = task_argv(task)
+    if argv is None:
+        return False, "Команда не входит в белый список узла"
+    # The node token stays with the agent: child processes get a clean environment.
+    env = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+    try:
+        done = subprocess.run(
+            argv,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=TASK_TIMEOUT_SEC,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "Команда не уложилась в отведённое время"
+    except OSError:
+        return False, "Команду не удалось запустить"
+    lines = (done.stdout if done.returncode == 0 else done.stderr).strip().splitlines()
+    return done.returncode == 0, lines[-1][:300] if lines else ""
+
+
+class TaskWorker:
+    """Asks the backend for operator tasks and runs them; the backend never connects to a node."""
+
+    def __init__(
+        self,
+        *,
+        fetch: Callable[[], list[Any] | None],
+        report: Callable[[str, bool, str], bool],
+        run: Callable[[Any], tuple[bool, str]] = run_task,
+        sleep: Callable[[float], Any] = time.sleep,
+        should_stop: Callable[[], bool] = lambda: False,
+    ) -> None:
+        self.fetch = fetch
+        self.report = report
+        self.run_one = run
+        self.sleep = sleep
+        self.should_stop = should_stop
+
+    def step(self) -> float:
+        """Handle the tasks waiting now; return the pause before the next request."""
+        tasks = self.fetch()
+        if tasks is None:
+            return RETRY_AFTER_FAILURE_SEC
+        for task in tasks:
+            task_id = task.get("id") if isinstance(task, dict) else None
+            if not isinstance(task_id, str):
+                continue
+            ok, output = self.run_one(task)
+            logger.info("Operator task finished (ok=%s)", ok)
+            if not self.report(task_id, ok, output):
+                self.sleep(1.0)
+                self.report(task_id, ok, output)
+        return TASK_POLL_SEC
+
+    def run(self) -> None:
+        while not self.should_stop():
+            try:
+                pause = self.step()
+            except Exception as exc:
+                logger.exception("Error while handling operator tasks: %s", exc)
+                pause = RETRY_AFTER_FAILURE_SEC
+            self.sleep(pause)
+
+
+def call_backend(
+    backend_url: str, path: str, agent_token: str, body: dict[str, Any] | None = None
+) -> Any | None:
+    """JSON request to the backend with the node token; None means it was not answered."""
+    request = urllib.request.Request(
+        f"{backend_url.rstrip('/')}/api/v1{path}",
+        data=None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-Agent-Token": agent_token},
+        method="GET" if body is None else "POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as resp:
+            return json.loads(resp.read(1_000_000))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        _log_once("tasks", f"Operator tasks are not available: {type(exc).__name__}")
+        return None
+
+
+def start_task_worker(
+    backend_url: str, node_id: str, agent_token: str, stop: threading.Event
+) -> None:
+    """Serve operator tasks in a background thread next to the report loop."""
+
+    def fetch() -> list[Any] | None:
+        answer = call_backend(backend_url, f"/agent/tasks?node_id={node_id}", agent_token)
+        tasks = answer.get("tasks") if isinstance(answer, dict) else None
+        return tasks if isinstance(tasks, list) else None
+
+    def report(task_id: str, ok: bool, output: str) -> bool:
+        body = {"node_id": node_id, "task_id": task_id, "ok": ok, "output": output}
+        return call_backend(backend_url, "/agent/tasks/result", agent_token, body) is not None
+
+    worker = TaskWorker(fetch=fetch, report=report, sleep=stop.wait, should_stop=stop.is_set)
+    threading.Thread(target=worker.run, name="operator-tasks", daemon=True).start()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Lab node anonymized state agent")
     parser.add_argument(
@@ -1569,6 +1751,7 @@ def main(argv: list[str] | None = None) -> int:
 
     inventory = _load_inventory(inventory_path)
     node_id, _ = _resolve_node_identity(inventory)
+    start_task_worker(backend_url, node_id, agent_token, stop)
     AgentRunner(
         collect=collector.collect,
         send=_send,

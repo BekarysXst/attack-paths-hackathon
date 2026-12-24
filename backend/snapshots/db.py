@@ -324,6 +324,27 @@ class Database:
         return int(row["int_value"])
 
     # ------------------------------------------------------------------
+    # Operator actions
+    # ------------------------------------------------------------------
+
+    def save_action_payload(self, action_id: str, created_at: datetime, payload_json: str) -> None:
+        """Insert or replace one operator action."""
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT INTO lab_actions (id, created_at, payload_json) VALUES (?, ?, ?) "
+                "ON CONFLICT (id) DO UPDATE SET payload_json = excluded.payload_json",
+                (action_id, _to_iso(created_at), payload_json),
+            )
+
+    def list_action_payloads(self) -> list[str]:
+        """Return stored operator actions, oldest first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM lab_actions ORDER BY created_at ASC, rowid ASC"
+            ).fetchall()
+        return [str(row["payload_json"]) for row in rows]
+
+    # ------------------------------------------------------------------
     # Agent reports
     # ------------------------------------------------------------------
 

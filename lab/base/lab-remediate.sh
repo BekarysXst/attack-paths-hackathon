@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Manual remediation & rollback script invoked explicitly by operator via `docker exec`.
-# Never executed automatically by the application (SPEC 6, AUTO_REMEDIATE=false).
+# Remediation & rollback commands of one node, started by the operator: by hand via `docker exec`
+# or with a button (then the node agent runs them from its own allowlist).
+# Nothing here starts without a person (SPEC 6, AUTO_REMEDIATE=false).
 
 LAB_CONFIG="/usr/local/bin/lab-config.py"
 LAB_KEYS_DIR="/etc/lab-keys"

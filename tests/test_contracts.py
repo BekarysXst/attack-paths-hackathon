@@ -159,5 +159,8 @@ def test_openapi_v1_contains_all_spec_endpoints() -> None:
         f"{API_PREFIX}/rounds/{{round_id}}",
         f"{API_PREFIX}/rounds/{{round_id}}/shown",
         f"{API_PREFIX}/agent/reports",
+        f"{API_PREFIX}/actions",
+        f"{API_PREFIX}/agent/tasks",
+        f"{API_PREFIX}/agent/tasks/result",
     }
     assert expected.issubset(paths)

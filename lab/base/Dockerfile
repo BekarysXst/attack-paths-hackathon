@@ -27,8 +27,9 @@ COPY config/inventory.yaml /app/config/inventory.yaml
 COPY lab/agent/agent.py /usr/local/bin/lab-agent.py
 COPY lab/base/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY lab/base/lab-remediate.sh /usr/local/bin/lab-remediate.sh
+COPY lab/base/lab-weakness.sh /usr/local/bin/lab-weakness.sh
 COPY lab/base/lab-config.py /usr/local/bin/lab-config.py
 
-RUN chmod 755 /usr/local/bin/lab-agent.py /usr/local/bin/entrypoint.sh /usr/local/bin/lab-remediate.sh /usr/local/bin/lab-config.py
+RUN chmod 755 /usr/local/bin/lab-agent.py /usr/local/bin/entrypoint.sh /usr/local/bin/lab-remediate.sh /usr/local/bin/lab-weakness.sh /usr/local/bin/lab-config.py
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

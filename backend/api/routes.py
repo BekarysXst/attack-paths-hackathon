@@ -5,7 +5,13 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Header, Query, Request
 
 from backend.api.checks import maybe_start_auto_check, report_requested_from, start_check
-from backend.api.errors import ForbiddenRoleError, bad_request, invalid_field, not_found
+from backend.api.errors import (
+    ForbiddenRoleError,
+    bad_request,
+    conflict,
+    invalid_field,
+    not_found,
+)
 from backend.api.fact_policy import check_manual_fact
 from backend.api.publication import assemble_report, not_run_operations
 from backend.api.report_builder import compare_reports
@@ -22,8 +28,13 @@ from backend.api.state import AppState
 from backend.contracts import (
     API_PREFIX,
     CONTRACT_SCHEMA_VERSION,
+    ActionCreateRequest,
+    ActionsResponse,
     AgentNodeReport,
     AgentReportAckResponse,
+    AgentTaskAck,
+    AgentTaskResult,
+    AgentTasksResponse,
     CheckCreateRequest,
     CheckRun,
     ComparisonResult,
@@ -32,12 +43,14 @@ from backend.contracts import (
     FactSource,
     FactStatus,
     JuryRound,
+    LabAction,
     LabSummaryResponse,
     ManualFactCreateRequest,
     ManualFactRevokeRequest,
     PlanPreviewRequest,
     PlanPreviewResponse,
     ProbeTarget,
+    RemediationMeasureSpec,
     Report,
     Role,
     RoundShownRequest,
@@ -150,6 +163,34 @@ def _has_new_probe_targets(
     fresh = {(t.node_id, t.port) for t in targets} - probed - hinted
     hinted |= fresh
     return bool(fresh)
+
+
+def _measures_to_run(state: AppState, body: ActionCreateRequest) -> list[RemediationMeasureSpec]:
+    """Measures of an up-to-date plan that keep the services and the observability working."""
+    if body.snapshot_id is None or not body.target_ids:
+        raise bad_request("Не указаны правки или снимок, по которому они выбраны")
+    snapshot = _require_snapshot(state, body.snapshot_id)
+    if _latest_id_for_plan(state, snapshot.id, snapshot.goal_id) != snapshot.id:
+        raise conflict("Стенд изменился после этого плана. Посмотрите обновлённый план")
+    derived = derive_measures(state.inventory, state.catalog, snapshot.facts)
+    known = {m.id: m for m in (*derived, *state.catalog.measures)}
+    if not known.keys() >= set(body.target_ids):
+        raise bad_request("Такой меры нет в каталоге и в этом снимке", field="target_ids")
+    measures = [known[measure_id] for measure_id in dict.fromkeys(body.target_ids)]
+    forecast = preview_remediation_plan(
+        inventory=state.inventory,
+        weights=state.weights,
+        catalog=state.catalog,
+        snapshot=snapshot,
+        measure_ids=[m.id for m in measures],
+        goal_id=snapshot.goal_id,
+        extra_measures=derived,
+    ).forecast
+    if forecast.breaks_operations or forecast.breaks_observability:
+        raise conflict("Эти правки ломают рабочий сервис или наблюдение за узлом")
+    if any(m.needs_owner_approval for m in measures) and not body.owner_approved:
+        raise conflict("Сначала получите согласие владельца узла и отметьте это")
+    return measures
 
 
 def build_api_router() -> APIRouter:
@@ -382,6 +423,46 @@ def build_api_router() -> APIRouter:
         stopped = stop_round(state, round_id, body.reason)
         maybe_start_auto_check(state)
         return stopped
+
+    @router.get("/actions", response_model=ActionsResponse)
+    def list_actions(
+        _role: Role = Depends(get_caller_role), state: AppState = Depends(get_ctx)
+    ) -> ActionsResponse:
+        return state.actions.overview()
+
+    @router.post("/actions", response_model=LabAction)
+    def start_action(
+        body: ActionCreateRequest,
+        _role: Role = Depends(require_operator),
+        state: AppState = Depends(get_ctx),
+    ) -> LabAction:
+        if body.kind == "measure":
+            return state.actions.apply_measures(_measures_to_run(state, body))
+        if body.kind == "restore":
+            return state.actions.restore()
+        if len(body.target_ids) != 1:
+            raise bad_request("Нужно указать одну цель действия", field="target_ids")
+        if body.kind == "undo":
+            return state.actions.undo(body.target_ids[0])
+        return state.actions.apply_weakness(body.target_ids[0])
+
+    @router.get("/agent/tasks", response_model=AgentTasksResponse)
+    def take_agent_tasks(
+        node_id: str = Query(min_length=1, max_length=64),
+        x_agent_token: str | None = Header(default=None, alias="X-Agent-Token"),
+        state: AppState = Depends(get_ctx),
+    ) -> AgentTasksResponse:
+        verify_agent_token(state.settings.agent_tokens, node_id, x_agent_token)
+        return AgentTasksResponse(tasks=state.actions.take_tasks(node_id))
+
+    @router.post("/agent/tasks/result", response_model=AgentTaskAck)
+    def finish_agent_task(
+        body: AgentTaskResult,
+        x_agent_token: str | None = Header(default=None, alias="X-Agent-Token"),
+        state: AppState = Depends(get_ctx),
+    ) -> AgentTaskAck:
+        verify_agent_token(state.settings.agent_tokens, body.node_id, x_agent_token)
+        return AgentTaskAck(accepted=state.actions.accept_result(body))
 
     @router.post("/agent/reports", response_model=AgentReportAckResponse)
     def ingest_agent_report(

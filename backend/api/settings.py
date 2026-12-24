@@ -72,6 +72,7 @@ class ApiSettings:
     agent_tokens: Mapping[str, str] | None = field(default=None, repr=False)
     operator_code: str | None = field(default=None, repr=False)
     cors_origins: tuple[str, ...] = ()
+    ui_actions: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> ApiSettings:
@@ -90,6 +91,7 @@ class ApiSettings:
             agent_tokens=_parse_agent_tokens(src.get("AGENT_TOKENS", "")),
             operator_code=src.get("OPERATOR_CODE", "").strip() or None,
             cors_origins=origins,
+            ui_actions=_env_bool(src, "UI_ACTIONS", False),
         )
 
 

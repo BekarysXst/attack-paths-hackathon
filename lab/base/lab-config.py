@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reversible edits of sshd_config and authorized_keys on a lab node.
 
-Used only by `lab-remediate.sh` and `scripts/jury.sh`, both started by hand via `docker exec`.
+Used only by `lab-remediate.sh` and `lab-weakness.sh`, which a person starts.
 Every sshd change is "comment the old lines with a tag + add a drop-in file", so independent
 changes can be undone in any order and the original text comes back byte for byte.
 """

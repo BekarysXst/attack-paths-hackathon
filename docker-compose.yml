@@ -227,6 +227,8 @@ services:
     environment:
       LAB_MODE: lab
       AUTO_REMEDIATE: "false"
+      # Кнопки оператора на экране. "false" оставляет только команды для терминала.
+      UI_ACTIONS: "${UI_ACTIONS:-true}"
       CONFIG_DIR: /app/config
       DB_PATH: /app/data/attack_paths.sqlite3
       AGENT_TOKENS: "ws=${AGENT_TOKEN_WS},web=${AGENT_TOKEN_WEB},dev=${AGENT_TOKEN_DEV},app=${AGENT_TOKEN_APP},bak=${AGENT_TOKEN_BAK},db=${AGENT_TOKEN_DB}"

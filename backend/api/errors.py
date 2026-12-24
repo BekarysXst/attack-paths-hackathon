@@ -13,7 +13,9 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.contracts import (
+    ActionCreateRequest,
     AgentNodeReport,
+    AgentTaskResult,
     ApiErrorDetail,
     ApiErrorResponse,
     CheckCreateRequest,
@@ -29,7 +31,9 @@ from backend.snapshots import ImmutableRecordError, RecordNotFoundError
 logger = logging.getLogger("attack_paths.api")
 
 _REQUEST_MODELS: tuple[type[BaseModel], ...] = (
+    ActionCreateRequest,
     AgentNodeReport,
+    AgentTaskResult,
     CheckCreateRequest,
     ManualFactCreateRequest,
     ManualFactRevokeRequest,

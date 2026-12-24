@@ -10,9 +10,18 @@ from backend.contracts.agent import (
     SshdEffectiveConfigReport,
 )
 from backend.contracts.api import (
+    ActionCreateRequest,
+    ActionKind,
+    ActionsResponse,
+    ActionStatus,
     AgentReportAckResponse,
+    AgentTask,
+    AgentTaskAck,
+    AgentTaskResult,
+    AgentTasksResponse,
     CheckCreateRequest,
     FactsListResponse,
+    LabAction,
     LabSummaryResponse,
     LiveState,
     ManualFactCreateRequest,
@@ -26,6 +35,7 @@ from backend.contracts.api import (
     RoundStopRequest,
     SnapshotListItem,
     SnapshotListResponse,
+    WeaknessInfo,
 )
 from backend.contracts.common import (
     API_PREFIX,
@@ -103,6 +113,16 @@ from backend.contracts.domain import (
 )
 
 __all__ = [
+    "ActionCreateRequest",
+    "ActionKind",
+    "ActionStatus",
+    "ActionsResponse",
+    "AgentTask",
+    "AgentTaskAck",
+    "AgentTaskResult",
+    "AgentTasksResponse",
+    "LabAction",
+    "WeaknessInfo",
     "API_PREFIX",
     "API_VERSION",
     "AUTO_ONLY_FACT_TYPES",

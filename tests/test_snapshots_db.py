@@ -138,7 +138,7 @@ def test_init_schema_idempotent_and_enables_wal_pragmas(tmp_path: Path) -> None:
     # Second call must be idempotent
     db.init_schema()
 
-    assert db.get_applied_migrations() == [1, 2]
+    assert db.get_applied_migrations() == [1, 2, 3]
 
     with db.connect() as conn:
         journal_mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
@@ -533,7 +533,7 @@ def test_database_of_the_first_release_is_upgraded_with_its_data(tmp_path: Path)
 
     db = Database(tmp_path / "old.db")
     db.init_schema()
-    assert db.get_applied_migrations() == [1, 2]
+    assert db.get_applied_migrations() == [1, 2, 3]
     (item,) = db.list_snapshot_items()
     assert (item.id, item.found_confirmed_count, item.mgmt_isolation_ok) == ("snap-old", 0, True)
     assert db.get_snapshot("snap-old") == snapshot

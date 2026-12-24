@@ -164,3 +164,12 @@ FROM snapshots AS s
 LEFT JOIN reports AS r ON r.snapshot_id = s.id;
 
 ALTER TABLE rounds ADD COLUMN clock_id TEXT;
+
+-- @version: 3
+-- Operator actions started from the screen, with the commands that undo them.
+
+CREATE TABLE IF NOT EXISTS lab_actions (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);

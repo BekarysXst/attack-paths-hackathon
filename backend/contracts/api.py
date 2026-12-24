@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, model_validator
 
@@ -229,6 +229,82 @@ class AgentReportAckResponse(StrictModel):
     )
 
 
+ActionKind = Literal["measure", "weakness", "undo", "restore"]
+ActionStatus = Literal["running", "done", "failed"]
+
+
+class ActionCreateRequest(StrictModel):
+    """Request for POST /api/v1/actions. Names what to do; a command is never accepted."""
+
+    kind: ActionKind
+    target_ids: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(
+        default_factory=list, max_length=10
+    )
+    snapshot_id: str | None = Field(default=None, min_length=1, max_length=128)
+    owner_approved: bool = False
+
+
+class LabAction(StrictModel):
+    """One action the operator started from the screen."""
+
+    id: str
+    kind: ActionKind
+    title: str
+    target_ids: list[str]
+    node_ids: list[str]
+    status: ActionStatus
+    message: str | None = None
+    created_at: datetime
+    finished_at: datetime | None = None
+    can_undo: bool = False
+    undone: bool = False
+    undoes_id: str | None = None
+
+
+class WeaknessInfo(StrictModel):
+    """Prepared weakness for a jury round; `action_id` is set while it is present."""
+
+    id: str
+    title: str
+    expected: str
+    action_id: str | None = None
+
+
+class ActionsResponse(StrictModel):
+    """Response for GET /api/v1/actions."""
+
+    enabled: bool
+    items: list[LabAction] = Field(default_factory=list)
+    weaknesses: list[WeaknessInfo] = Field(default_factory=list)
+
+
+class AgentTask(StrictModel):
+    """Command the node checks against its own allowlist before running."""
+
+    id: str
+    tool: Literal["remediate", "weakness"]
+    args: list[str]
+
+
+class AgentTasksResponse(StrictModel):
+    """Response for GET /api/v1/agent/tasks."""
+
+    tasks: list[AgentTask] = Field(default_factory=list)
+
+
+class AgentTaskResult(StrictModel):
+    """Request for POST /api/v1/agent/tasks/result."""
+
+    node_id: str = Field(min_length=1, max_length=64)
+    task_id: str = Field(min_length=1, max_length=64)
+    ok: bool
+    output: str = Field(default="", max_length=400)
+
+
+class AgentTaskAck(StrictModel):
+    accepted: bool
+
+
 class SnapshotListItem(StrictModel):
     """Snapshot metadata without the heavy facts list."""
 
@@ -253,13 +329,22 @@ class SnapshotListResponse(StrictModel):
 
 
 __all__ = [
+    "ActionCreateRequest",
+    "ActionKind",
+    "ActionStatus",
+    "ActionsResponse",
     "AgentReportAckResponse",
+    "AgentTask",
+    "AgentTaskAck",
+    "AgentTaskResult",
+    "AgentTasksResponse",
     "CheckCreateRequest",
     "CheckRun",
     "ComparisonResult",
     "Fact",
     "FactsListResponse",
     "JuryRound",
+    "LabAction",
     "LabSummaryResponse",
     "ManualFactCreateRequest",
     "ManualFactRevokeRequest",
@@ -272,4 +357,5 @@ __all__ = [
     "Snapshot",
     "SnapshotListItem",
     "SnapshotListResponse",
+    "WeaknessInfo",
 ]
