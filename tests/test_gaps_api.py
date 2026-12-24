@@ -169,18 +169,34 @@ def test_many_ports_do_not_crowd_out_a_neighbour(tmp_path: Path, inv: InventoryC
         assert ("bak", 2222) in {(t["node_id"], t["port"]) for t in targets}
 
 
-def test_oversized_report_leaves_a_visible_reason(tmp_path: Path, inv: InventoryConfig) -> None:
-    """The refusal itself is clean; the node then looks silent (see the agent size test)."""
-    keys = [
+def _many_keys(count: int) -> list[JsonDict]:
+    return [
         {
             "target_user": "ops",
             "key_id": f"SHA256:{base64.b64encode(os.urandom(32)).decode()[:43]}",
             "key_comment": f"user{i}@corp",
         }
-        for i in range(3000)
+        for i in range(count)
     ]
+
+
+def test_thousands_of_keys_are_accepted(tmp_path: Path, inv: InventoryConfig) -> None:
     with _lab(tmp_path) as (client, _):
-        resp = client.post(REPORTS, json={**_node_report(inv, "app"), "authorized_keys": keys})
+        payload = {**_node_report(inv, "app"), "authorized_keys": _many_keys(4000)}
+        started = time.monotonic()
+        ack = client.post(REPORTS, json=payload)
+        assert ack.status_code == 200, ack.text
+        assert ack.json()["facts_recorded"] > 4000
+        assert time.monotonic() - started < 3
+        fact = {**FACT, "rationale": "x" * 300_000}
+        refused = client.post("/api/v1/facts", json=fact, headers=OPERATOR_HEADERS)
+        assert refused.status_code == 413, "only reports may be long"
+
+
+def test_oversized_report_is_refused_cleanly(tmp_path: Path, inv: InventoryConfig) -> None:
+    with _lab(tmp_path) as (client, _):
+        payload = {**_node_report(inv, "app"), "authorized_keys": _many_keys(10_000)}
+        resp = client.post(REPORTS, json=payload)
         assert (resp.status_code, resp.json()["error_code"]) == (413, "payload_too_large")
 
 

@@ -21,6 +21,7 @@ from backend.api.security import ProtectionMiddleware
 from backend.api.settings import ApiSettings, logger
 from backend.api.state import AppState
 from backend.contracts import (
+    API_PREFIX,
     CONTRACT_SCHEMA_VERSION,
     CatalogConfig,
     InventoryConfig,
@@ -124,7 +125,11 @@ def create_app(
         settings=loaded_settings,
     )
 
-    fastapi_app.add_middleware(ProtectionMiddleware, max_body_bytes=loaded_settings.max_body_bytes)
+    fastapi_app.add_middleware(
+        ProtectionMiddleware,
+        max_body_bytes=loaded_settings.max_body_bytes,
+        larger_bodies={f"{API_PREFIX}/agent/reports": loaded_settings.max_report_bytes},
+    )
     if loaded_settings.cors_origins:
         fastapi_app.add_middleware(
             CORSMiddleware,

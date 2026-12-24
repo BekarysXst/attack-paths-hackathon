@@ -175,11 +175,17 @@ def verify_agent_token(
 
 
 class ProtectionMiddleware:
-    """Limits body size, adds security headers, and turns unexpected failures into a clean 500."""
+    """Limits body size, adds security headers, and turns unexpected failures into a clean 500.
 
-    def __init__(self, app: ASGIApp, *, max_body_bytes: int) -> None:
+    `larger_bodies` maps a path to its own limit: a node with thousands of keys sends a long report.
+    """
+
+    def __init__(
+        self, app: ASGIApp, *, max_body_bytes: int, larger_bodies: Mapping[str, int] | None = None
+    ) -> None:
         self._app = app
         self._max_body_bytes = max_body_bytes
+        self._larger_bodies = dict(larger_bodies or {})
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -187,6 +193,7 @@ class ProtectionMiddleware:
             return
 
         response_started = False
+        max_bytes = self._larger_bodies.get(scope["path"], self._max_body_bytes)
 
         async def send_with_headers(message: Message) -> None:
             nonlocal response_started
@@ -200,7 +207,7 @@ class ProtectionMiddleware:
         declared = next(
             (v for k, v in scope.get("headers", []) if k.lower() == b"content-length"), b"0"
         )
-        if declared.isdigit() and int(declared) > self._max_body_bytes:
+        if declared.isdigit() and int(declared) > max_bytes:
             response = problem_response(
                 413, "payload_too_large", "Тело запроса больше допустимого размера"
             )
@@ -214,7 +221,7 @@ class ProtectionMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received_bytes += len(message.get("body", b""))
-                if received_bytes > self._max_body_bytes:
+                if received_bytes > max_bytes:
                     raise payload_too_large()
             return message
 
