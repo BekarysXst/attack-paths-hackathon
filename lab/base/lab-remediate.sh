@@ -198,10 +198,21 @@ PY
   rm -f "$backup_file"
 }
 
+# A second sshd with its own settings ignores the drop-ins: it is stopped, the main one stays.
+stop_extra_sshd() {
+  local count
+  count="$("$LAB_CONFIG" stop-extra "$1")"
+  if [[ "$count" != "0" ]]; then
+    sleep 0.3
+    say "Остановлено отдельных sshd: $count. Откат этой меры запустит их снова"
+  fi
+}
+
 cmd_restrict_ssh() {
   require_network "$1"
   "$LAB_CONFIG" restrict-listen "$1"
   reload_sshd
+  stop_extra_sshd "$1"
   if [[ "$("$LAB_CONFIG" ssh-open-in "$1")" == "yes" ]]; then
     die "SSH всё ещё доступен из сети $1: запущен отдельный sshd со своими настройками, остановите его вручную"
   fi
@@ -212,12 +223,14 @@ cmd_restore_ssh() {
   require_network "$1"
   "$LAB_CONFIG" restore-listen "$1"
   reload_sshd
+  "$LAB_CONFIG" start-extra "$1" >/dev/null
   say "SSH снова принимает подключения из сети $1"
 }
 
 cmd_disable_ssh_password_auth() {
   "$LAB_CONFIG" disable-password
   reload_sshd
+  stop_extra_sshd password
   if [[ "$("$LAB_CONFIG" password-state)" == "yes" ]]; then
     die "Пароль всё ещё принимается: sshd запущен с параметром, который важнее файла настроек. Перезапустите его без этого параметра"
   fi
@@ -227,6 +240,7 @@ cmd_disable_ssh_password_auth() {
 cmd_enable_ssh_password_auth() {
   "$LAB_CONFIG" enable-password
   reload_sshd
+  "$LAB_CONFIG" start-extra password >/dev/null
   if [[ "$("$LAB_CONFIG" password-state)" == "yes" ]]; then
     say "Вход в SSH по паролю разрешён"
   else
