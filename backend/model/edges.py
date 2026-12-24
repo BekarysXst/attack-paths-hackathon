@@ -370,11 +370,11 @@ def _password_edges(index: FactsIndex) -> tuple[list[Edge], dict[Token, list[Hol
             for n in members
             if n not in {h.node_id for h in known}
         )
-        targets = [fact.target_node_id] if user and fact.target_node_id in members else members
-        for to_id in targets:
-            assert to_id is not None
+        named_target = fact.target_node_id if user and fact.target_node_id in members else None
+        for to_id in members:
             account: Premise | None = None
-            is_admin = level == "admin"
+            # The declared level describes the named target; elsewhere the account itself decides.
+            is_admin = level == "admin" and named_target in (None, to_id)
             if user:
                 account, refuted = _account_premise(index, to_id, user)
                 if refuted:
