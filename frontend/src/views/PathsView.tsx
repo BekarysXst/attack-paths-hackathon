@@ -307,14 +307,14 @@ function ActionPanel({ report, store, effects, open, onHover, hasPaths }: Action
         <button
           type="button"
           className="btn btn-primary btn-wide"
-          onClick={() => open(unresolved ? "facts" : "compare")}
+          onClick={() => open(unresolved ? "facts" : "whatif")}
         >
-          {unresolved ? "Внести сведения" : "Сравнить до и после"}
+          {unresolved ? "Внести сведения" : "Что откроет базу снова?"}
           <ArrowRight size={18} aria-hidden="true" />
         </button>
         {!unresolved && (
-          <button type="button" className="btn btn-wide" onClick={() => open("round")}>
-            Проверить нас: раунд жюри
+          <button type="button" className="btn btn-wide" onClick={() => open("compare")}>
+            Сравнить до и после
           </button>
         )}
       </Advice>
@@ -377,10 +377,10 @@ function ActionPanel({ report, store, effects, open, onHover, hasPaths }: Action
         </div>
       </dl>
       <button type="button" className="btn btn-primary btn-wide" onClick={() => open("plan")}>
-        Открыть команды и доказательство
+        Закрыть пути
         <ArrowRight size={18} aria-hidden="true" />
       </button>
-      <p className="muted">Правки пока не применены. Приложение само ничего не меняет.</p>
+      <p className="muted">Правки пока не применены. Без вашего решения ничего не меняется.</p>
     </Advice>
   );
 }

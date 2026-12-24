@@ -9,6 +9,8 @@ import {
   ComparisonResult,
   Fact,
   FactsListResponse,
+  ForesightPathsResponse,
+  ForesightResponse,
   JuryRound,
   LabAction,
   LabSummaryResponse,
@@ -18,6 +20,7 @@ import {
   PlanPreviewResponse,
   Report,
   Role,
+  RoundForecastResponse,
   RoundShownRequest,
   RoundStartRequest,
   RoundStopRequest,
@@ -166,6 +169,20 @@ export class ApiClient {
 
   previewPlan(body: PlanPreviewRequest): Promise<PlanPreviewResponse> {
     return this.post("/plans/preview", body);
+  }
+
+  getForesight(snapshotId: string): Promise<ForesightResponse> {
+    return this.request(`/foresight/${encodeURIComponent(snapshotId)}`);
+  }
+
+  getForesightPaths(snapshotId: string, changeId: string): Promise<ForesightPathsResponse> {
+    return this.request(
+      `/foresight/${encodeURIComponent(snapshotId)}/${encodeURIComponent(changeId)}`
+    );
+  }
+
+  getRoundForecast(roundId: string): Promise<RoundForecastResponse> {
+    return this.request(`/rounds/${encodeURIComponent(roundId)}/forecast`);
   }
 
   compareSnapshots(before: string, after: string): Promise<ComparisonResult> {

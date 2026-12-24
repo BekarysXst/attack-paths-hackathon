@@ -51,6 +51,7 @@ const fixtures = Object.fromEntries(
   ["base", "carry", "bypass", "fixed", "jury", "admin"].map((name) => [name, load(`${name}.json`)])
 );
 const previews = load("previews.json");
+const foresight = load("foresight.json");
 const fixtureOf = new Map();
 
 /** Пример меры, построенной по факту снимка: ещё не согласована владельцем. */
@@ -370,6 +371,18 @@ async function handleApi(req, res, url) {
     const report = reports.get(body.snapshot_id);
     if (!report) return fail(res, 404, "not_found", "Снимок не найден");
     return send(res, 200, preview(body.snapshot_id, body.measure_ids));
+  }
+  if ((match = /^GET \/foresight\/([^/]+)(?:\/(.+))?$/.exec(route))) {
+    const report = reports.get(match[1]);
+    if (!report) return fail(res, 404, "not_found", "Снимок не найден");
+    const known = report.confirmed_paths.length === 0 ? foresight.fixed : foresight.base;
+    if (!match[2]) return send(res, 200, { ...known.list, snapshot_id: match[1] });
+    const paths = known.paths[decodeURIComponent(match[2])];
+    return paths ? send(res, 200, { change_id: match[2], paths }) : fail(res, 404, "not_found", "Такого изменения нет в списке для этого снимка");
+  }
+  if (/^GET \/rounds\/.+\/forecast$/.test(route)) {
+    const { checked_count, opening_count } = foresight.fixed.list;
+    return send(res, 200, { round_id: round?.id, checked_count, opening_count, change_id: "grant_key.bak.dev.ops", title: "Разрешить вход с dev на bak по SSH-ключу (ops)" });
   }
   if (route === "GET /comparisons") {
     const a = reports.get(url.searchParams.get("before"));

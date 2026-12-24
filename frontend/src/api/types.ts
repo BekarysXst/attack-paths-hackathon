@@ -417,7 +417,7 @@ export interface SuggestedFact {
 
 export interface AttentionItem {
   id: string;
-  kind: "new_account" | "unknown_key_owner" | "unknown_sshd_config";
+  kind: "new_account" | "new_service" | "unknown_key_owner" | "unknown_sshd_config";
   node_id: string;
   title: string;
   details: string;
@@ -516,6 +516,61 @@ export interface JuryRound {
   manual_actions: string[];
   events: RoundEvent[];
   verdict_text: string;
+}
+
+// --- Прогноз: что будет после одного изменения ---
+
+export type ForesightKind =
+  | "grant_key"
+  | "copy_key"
+  | "same_password"
+  | "allow_password"
+  | "open_ssh"
+  | "join_network"
+  | "save_access"
+  | "vulnerable_service";
+
+export interface ForesightChange {
+  id: string;
+  kind: ForesightKind;
+  title: string;
+  node_id: string;
+  other_node_id: string | null;
+  verdict: "opens" | "unclear" | "safe";
+  new_paths_count: number;
+  easiest_route: string[];
+  easiest_score: number | null;
+  missing: string[];
+}
+
+export interface ForesightStrengthening {
+  measure_id: string;
+  title: string;
+  opening_after: number;
+}
+
+export interface ForesightResponse {
+  snapshot_id: string;
+  goal_id: string;
+  closed_now: boolean;
+  reliable: boolean;
+  checked_count: number;
+  opening_count: number;
+  items: ForesightChange[];
+  strengthening: ForesightStrengthening[];
+}
+
+export interface ForesightPathsResponse {
+  change_id: string;
+  paths: AttackPath[];
+}
+
+export interface RoundForecastResponse {
+  round_id: string;
+  checked_count: number;
+  opening_count: number;
+  change_id: string | null;
+  title: string | null;
 }
 
 // --- API Request / Response payloads ---

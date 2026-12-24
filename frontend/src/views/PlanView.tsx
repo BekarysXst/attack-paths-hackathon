@@ -6,6 +6,7 @@ import { ActionJournal, RunMeasuresDialog } from "../components/Actions";
 import { PathSteps } from "../components/PathSteps";
 import { StandDiagram } from "../components/StandDiagram";
 import { Command, Empty, Notice, Tag, ToneIcon } from "../components/ui";
+import type { ViewId } from "../App";
 import type { ActionsStore } from "../hooks/useActions";
 import type { LabStore } from "../hooks/useLab";
 import { usePreview, useSoloEffects } from "../hooks/usePreview";
@@ -28,9 +29,10 @@ interface PlanViewProps {
   actions: ActionsStore;
   canOperate: boolean;
   onRefused: (message: string) => void;
+  open: (view: ViewId) => void;
 }
 
-export function PlanView({ store, actions, canOperate, onRefused }: PlanViewProps) {
+export function PlanView({ store, actions, canOperate, onRefused, open }: PlanViewProps) {
   const { lab, report } = store;
   const recommended = report?.recommended_plan?.selected_measure_ids ?? [];
   const recommendedKey = recommended.join("|");
@@ -141,6 +143,11 @@ export function PlanView({ store, actions, canOperate, onRefused }: PlanViewProp
                 }
               >
                 {plan?.conflict_explanation && <p>{humanize(plan.conflict_explanation, lab)}</p>}
+                {report.confirmed_paths.length === 0 && (
+                  <button type="button" className="btn btn-primary btn-big" onClick={() => open("compare")}>
+                    Сравнить до и после
+                  </button>
+                )}
               </Empty>
             </div>
           )}
