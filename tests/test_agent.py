@@ -298,7 +298,7 @@ def _patch_sshd(
     monkeypatch: pytest.MonkeyPatch, handler: Any, titles: list[str], has_match: bool = False
 ) -> None:
     monkeypatch.setattr(agent.subprocess, "run", _fake_run(handler))
-    monkeypatch.setattr(agent, "_sshd_process_titles", lambda: titles)
+    monkeypatch.setattr(agent, "_sshd_processes", lambda: [(0, title) for title in titles])
     monkeypatch.setattr(agent, "_config_has_match", lambda _path: has_match)
 
 

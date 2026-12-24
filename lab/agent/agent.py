@@ -22,7 +22,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -46,6 +46,7 @@ SSHD_LOG_PATH = Path("/var/log/lab-sshd.log")
 MAX_SSHD_LOG_CHUNK = 1024 * 1024
 MAX_REJECTED_KEYS = 50
 DECOY_DIR = "decoys"
+CLOCK_ROUNDING_SEC = 0.05  # process start times come in ticks
 RELOAD_GRACE_SEC = 3.0
 
 ADMIN_GROUPS: frozenset[str] = frozenset({"sudo", "wheel", "admin"})
@@ -609,9 +610,9 @@ def collect_local_accounts(
     ]
 
 
-def _sshd_process_titles() -> list[str]:
-    """Return command lines of live sshd processes (zombies are ignored)."""
-    titles: list[str] = []
+def _sshd_processes() -> list[tuple[int, str]]:
+    """Return (pid, command line) of live sshd processes (zombies are ignored)."""
+    found: list[tuple[int, str]] = []
     for comm_path in glob.glob("/proc/[0-9]*/comm"):
         proc_dir = Path(comm_path).parent
         try:
@@ -623,8 +624,27 @@ def _sshd_process_titles() -> list[str]:
             raw = (proc_dir / "cmdline").read_bytes()
         except OSError:
             continue
-        titles.append(raw.replace(b"\0", b" ").decode("utf-8", errors="ignore").strip())
-    return titles
+        title = raw.replace(b"\0", b" ").decode("utf-8", errors="ignore").strip()
+        found.append((int(proc_dir.name), title))
+    return found
+
+
+def _started_at(pid: int) -> float | None:
+    """Wall-clock start of a process; a reload by SIGHUP does not change it."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="ignore")
+        uptime = float(Path("/proc/uptime").read_text(encoding="utf-8").split()[0])
+        ticks = int(stat.rsplit(")", 1)[-1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+    return time.time() - uptime + ticks / os.sysconf("SC_CLK_TCK") + CLOCK_ROUNDING_SEC
+
+
+def _is_pid_file_of(path: str, pids: Collection[int]) -> bool:
+    try:
+        return int(Path(path).read_text(encoding="utf-8", errors="ignore")) in pids
+    except (OSError, ValueError):
+        return False
 
 
 def _daemon_options(title: str) -> tuple[str, ...]:
@@ -794,20 +814,26 @@ def _most_permissive_root(options: Iterable[str]) -> str:
 
 
 def _reload_pending(
-    config_files: Sequence[str], pid_files: Sequence[str], *, strict: bool = False
+    config_files: Sequence[str],
+    pid_files: Sequence[str],
+    *,
+    started: float | None = None,
+    strict: bool = False,
 ) -> bool:
-    """True when sshd settings were edited after the daemon last read them.
+    """True when the settings of one sshd were edited after that daemon last read them.
 
-    sshd rewrites its PID file on start and on reload. A fresh edit gets a few seconds: a script
-    normally reloads the daemon right after it. `strict` gives no such time and treats an
-    unknown moment of loading as pending: for answers that would hide a path.
+    sshd reads them when it starts and rewrites its PID file on start and on reload. A fresh
+    edit gets a few seconds: a script normally reloads the daemon right after it. `strict` gives
+    no such time and treats an unknown moment of loading as pending: for answers that would hide
+    a path.
     """
     sources = [Path(path) for path in config_files]
     if SSHD_CONFIG_PATH in config_files:
         sources += [Path(f"{SSHD_CONFIG_PATH}.d"), *Path(f"{SSHD_CONFIG_PATH}.d").glob("*.conf")]
     try:
         edited = max(path.stat().st_mtime for path in sources if path.exists())
-        loaded = min(Path(path).stat().st_mtime for path in pid_files)
+        written = [Path(path).stat().st_mtime for path in pid_files]
+        loaded = min(written) if started is None else max([started, *written])
     except (OSError, ValueError):
         return strict
     return edited > loaded and (strict or time.time() - edited > RELOAD_GRACE_SEC)
@@ -822,11 +848,12 @@ def query_sshd(
     configuration has `Match` blocks: one node-wide flag cannot express a per-user answer, so
     the most permissive value is reported (an extra warning is safer than a missed path).
     """
-    titles = _sshd_process_titles()
+    processes = _sshd_processes()
+    titles = [title for _, title in processes]
     state = SshdState(running=bool(titles))
     daemons = sorted({_daemon_options(title) for title in titles if SSHD_TITLE_RE.match(title)})
     results: list[dict[str, list[str]]] = []
-    pid_files: list[str] = []
+    stale = unproven = False  # settings surely / possibly edited after the daemon read them
     per_user: dict[str, list[dict[str, list[str]]]] = {}
     refusals: dict[str, set[bool]] = {}
     failed = False
@@ -836,13 +863,20 @@ def query_sshd(
         if base is None:
             failed = True
             continue
-        pid_files += base.get("pidfile", [])
         for raw in base.get("port", []):
             if raw.isdigit() and int(raw) not in state.config_ports:
                 state.config_ports.append(int(raw))
         config_path = _config_path(options)
         if config_path not in state.config_files:
             state.config_files.append(config_path)
+        pids = [pid for pid, title in processes if _daemon_options(title) == options]
+        starts = [at for pid in pids if (at := _started_at(pid)) is not None]
+        started = min(starts, default=None)
+        pid_files = base.get("pidfile", [])
+        if started is not None:  # a second daemon may have taken over the default PID file
+            pid_files = [path for path in pid_files if _is_pid_file_of(path, pids)]
+        stale |= _reload_pending([config_path], pid_files, started=started)
+        unproven |= _reload_pending([config_path], pid_files, started=started, strict=True)
 
         scoped: list[dict[str, list[str]]] = []
         if _config_has_match(config_path):
@@ -888,12 +922,12 @@ def query_sshd(
     if failed or not results:
         _log_once("sshd", "sshd -T failed: settings are reported as unknown")
         return state
-    if state.running and _reload_pending(state.config_files, pid_files):
+    if state.running and stale:
         # `sshd -T` shows the edited files, the daemon still follows the old ones.
         _log_once("sshd", "sshd config changed without reload: settings are reported as unknown")
         return state
 
-    if state.running and not _reload_pending(state.config_files, pid_files, strict=True):
+    if state.running and not unproven:
         state.refused_users = {user for user, answers in refusals.items() if answers == {True}}
         state.strict_modes = not failed and all(
             _flag(values, "strictmodes", "no") for values in results

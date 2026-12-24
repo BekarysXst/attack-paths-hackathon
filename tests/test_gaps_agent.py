@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import urllib.error
 from dataclasses import replace
 from email.message import Message
@@ -339,7 +340,7 @@ def _refused(
     out = _sshd_t() + "".join(f"{line}\n" for line in lines)
     _patch_sshd(monkeypatch, lambda _argv: (0, out), [LISTENER])
     monkeypatch.setattr(
-        agent, "_reload_pending", lambda _files, _pids, strict=False: pending and strict
+        agent, "_reload_pending", lambda *_a, strict=False, **_k: pending and strict
     )
     account = agent.LocalAccount("ops", 1000, "/home/ops", "/bin/bash", False, frozenset({"ops"}))
     state = agent.query_sshd([account], [(peer, "172.29.0.14") for peer in peers])
@@ -425,10 +426,32 @@ def test_strict_modes_is_believed_only_after_the_reload(
 ) -> None:
     _patch_sshd(monkeypatch, lambda _argv: (0, _sshd_t() + f"strictmodes {value}\n"), [LISTENER])
     monkeypatch.setattr(
-        agent, "_reload_pending", lambda *_a, strict=False: pending if strict else False
+        agent, "_reload_pending", lambda *_a, strict=False, **_k: pending if strict else False
     )
     state = agent.query_sshd([_account(tmp_path)], [])
     assert state.strict_modes is (value == "yes" and not pending)
+
+
+@pytest.mark.parametrize("edited_later", [False, True])
+def test_every_daemon_is_compared_with_its_own_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, edited_later: bool
+) -> None:
+    """A second sshd started later with a newer config must not make the first look outdated."""
+    now = time.time()
+    first, second = tmp_path / "first", tmp_path / "second"
+    for path, age in ((first, 5000), (second, 30 if edited_later else 200)):
+        path.write_text("Port 22\n")
+        os.utime(path, (now - age, now - age))
+    pid_file = tmp_path / "sshd.pid"
+    pid_file.write_text("2\n")  # both daemons use the default file, the last one wrote it
+    os.utime(pid_file, (now - 100, now - 100))
+    out = _sshd_t().replace("pidfile /run/sshd.pid", "") + f"pidfile {pid_file}\n"
+    titles = [LISTENER.replace("/sshd ", f"/sshd -f {path} ") for path in (first, second)]
+    _patch_sshd(monkeypatch, lambda _argv: (0, out), titles)
+    monkeypatch.setattr(agent, "_sshd_processes", lambda: [(1, titles[0]), (2, titles[1])])
+    monkeypatch.setattr(agent, "_started_at", {1: now - 4000, 2: now - 100}.get)
+    state = agent.query_sshd([_account(tmp_path)], [])
+    assert state.config_known is not edited_later
 
 
 def test_match_local_port_does_not_blind_the_node(
