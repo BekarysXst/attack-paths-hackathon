@@ -182,7 +182,7 @@
 | Часть | Чем сделана |
 |---|---|
 | Сервер | Python 3.12+, FastAPI, Pydantic 2, Uvicorn, PyYAML, httpx, SQLite |
-| Экран | React 18, TypeScript, Vite, three.js (объёмная сцена), lucide-react, шрифты Onest и Unbounded (лежат в сборке), nginx |
+| Экран | React 18, TypeScript, Vite, three.js (объёмная сцена), lucide-react, шрифт Onest (лежит в сборке), nginx |
 | Стенд | Docker Compose, OpenSSH, агент на стандартной библиотеке Python |
 | Проверки | pytest, ruff, mypy, vitest, свой драйвер Chrome без зависимостей |
 

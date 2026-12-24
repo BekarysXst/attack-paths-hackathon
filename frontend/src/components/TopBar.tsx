@@ -23,26 +23,14 @@ function checkPhase(check: CheckRun | null, names: NodeNames): string {
   }
 }
 
-/** Знак: щит, внутри которого идёт путь к красной точке. */
+/** Знак: путь по узлам до цели. */
 function Logo() {
   return (
-    <svg width="36" height="40" viewBox="0 0 38 42" aria-hidden="true">
-      <defs>
-        <linearGradient id="logo" y2="1" x2=".6">
-          <stop stopColor="#9c86ff" />
-          <stop offset="1" stopColor="#4a2fd8" />
-        </linearGradient>
-      </defs>
-      <path d="M19 1c6 4 11 5 17 5 1 17-3 28-17 35C5 34 1 23 2 6c6 0 11-1 17-5Z" fill="url(#logo)" />
-      <path
-        d="M10 25c6 0 4-10 9-10s4 6 9 6"
-        fill="none"
-        stroke="#fff"
-        strokeWidth="3.4"
-        strokeLinecap="round"
-      />
-      <circle cx="10" cy="25" r="3.4" fill="#fff" />
-      <circle cx="28" cy="21" r="3.4" fill="#ff5a4c" />
+    <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="8" fill="#14161f" />
+      <path d="M9 22V10h14" fill="none" stroke="#fff" strokeWidth="2" />
+      <circle cx="9" cy="22" r="3" fill="#fff" />
+      <rect x="19" y="6" width="8" height="8" rx="2" fill="#d92d20" />
     </svg>
   );
 }

@@ -237,7 +237,7 @@ export function PlanView({ store, actions, canOperate, onRefused, open }: PlanVi
                     onChange={() => toggle(measure.id)}
                   />
                   <span>
-                    {measureTitle(measure)}
+                    {measureTitle(measure)}{" "}
                     {recommended.includes(measure.id) && <Tag tone="accent">в плане</Tag>}
                     {measure.needs_owner_approval && <Tag tone="warn">не согласована</Tag>}
                   </span>

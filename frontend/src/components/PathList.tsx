@@ -1,4 +1,4 @@
-import { Check } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import type { ReactNode } from "react";
 import type { AttackPath } from "../api/types";
 import type { NodeNames } from "../lib/words";
@@ -50,7 +50,7 @@ export function PathList({
               onClick={() => onSelect(open ? null : path.id)}
             >
               <span className="ball" aria-hidden="true">
-                {closed ? <Check size={20} strokeWidth={3.4} /> : number}
+                {closed ? <Check size={18} /> : number}
               </span>
               <span>
                 <strong>
@@ -62,6 +62,7 @@ export function PathList({
                 <small>{closed ? "Перекрыт" : stepsCount(path)}</small>
               </span>
               {badge?.(path)}
+              <ChevronDown size={18} className="path-chevron" aria-hidden="true" />
             </button>
             {open && (
               <div className="path-open">
