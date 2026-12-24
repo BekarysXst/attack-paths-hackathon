@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from backend.contracts.common import FactType
 from backend.contracts.config_schemas import (
@@ -19,7 +19,7 @@ from backend.contracts.config_schemas import (
     RemediationMeasureSpec,
 )
 from backend.contracts.domain import Fact
-from backend.model.edges import Edge, build_attack_graph, short_key
+from backend.model.edges import Edge, Holder, Token, build_attack_graph, short_key
 from backend.model.facts_index import build_index
 from backend.plans.effects import apply_measures_to_facts, broken_operations
 
@@ -177,7 +177,10 @@ def _fix_simulation(fact: Fact) -> RemediationMeasureSpec:
 
 
 def _candidates(
-    edges: Sequence[Edge], facts: dict[str, Fact], listeners: dict[str, list[str]]
+    edges: Sequence[Edge],
+    holders: Mapping[Token, Sequence[Holder]],
+    facts: dict[str, Fact],
+    listeners: dict[str, list[str]],
 ) -> dict[str, RemediationMeasureSpec]:
     found: dict[str, RemediationMeasureSpec] = {}
 
@@ -186,7 +189,10 @@ def _candidates(
             found.setdefault(measure.id, measure)
 
     for edge in edges:
-        used = [facts[fid] for p in edge.premises for fid in p.fact_ids if fid in facts]
+        # A secret may lie on several nodes: every copy needs its own measure.
+        copies = holders.get(edge.token, ()) if edge.token is not None else ()
+        premises = [*edge.premises, *(h.premise for h in copies)]
+        used = [facts[fid] for p in premises for fid in p.fact_ids if fid in facts]
         for fact in used:
             if fact.fact_type == FactType.SSH_KEY_TRUST:
                 keep(_revoke_key(fact))
@@ -224,15 +230,18 @@ def derive_measures(
     for measure in catalog.measures:
         if measure.breaks_operations or measure.breaks_observability:
             continue
-        after = build_attack_graph(
-            build_index(inventory, apply_measures_to_facts(facts, [measure]))
-        )
+        changed = apply_measures_to_facts(facts, [measure])
+        if broken_operations(inventory, facts, changed):
+            continue  # the catalog did not declare this damage, and the planner rejects it too
+        after = build_attack_graph(build_index(inventory, changed))
         left = {e.mech for e in after.edges}
         covered |= {e.mech for e in graph.edges} - left
 
     open_edges = [e for e in all_edges.values() if e.mech not in covered]
     result = []
-    for measure in _candidates(open_edges, {f.id: f for f in facts}, listeners).values():
+    for measure in _candidates(
+        open_edges, graph.holders, {f.id: f for f in facts}, listeners
+    ).values():
         if not _is_required_access(inventory, measure, facts) and not broken_operations(
             inventory, facts, apply_measures_to_facts(facts, [measure])
         ):

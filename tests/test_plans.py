@@ -355,7 +355,7 @@ def test_t12_infeasible_conflict_vs_search_incomplete() -> None:
     assert "BAD-1" in plan.conflict_explanation
     assert plan.auto_remediate is False
 
-    # Search limit hit with admissible measures -> SEARCH_INCOMPLETE (distinct status!)
+    # Search limit hit with admissible measures: a closing plan without a proof of minimality
     m_a = _measure(
         "A",
         "app",
@@ -382,8 +382,22 @@ def test_t12_infeasible_conflict_vs_search_incomplete() -> None:
     plan_limited = solve_remediation_plan(
         inventory=inv, weights=weights, catalog=cat_ok, snapshot=snap, max_search_evaluations=1
     )
-    assert plan_limited.optimality_status == PlanOptimalityStatus.SEARCH_INCOMPLETE
-    assert plan_limited.optimality_label == "Поиск не завершён"
+    assert plan_limited.optimality_status == PlanOptimalityStatus.FEASIBLE_UNPROVEN
+    assert plan_limited.optimality_label == "Подходящий план, минимальность не подтверждена"
+    assert plan_limited.forecast.all_paths_eliminated
+
+    # No closing plan inside the requested size either -> SEARCH_INCOMPLETE (distinct status!)
+    unknown = solve_remediation_plan(
+        inventory=inv,
+        weights=weights,
+        catalog=cat_ok,
+        snapshot=snap,
+        max_search_evaluations=1,
+        max_subset_size=2,
+    )
+    assert unknown.optimality_status == PlanOptimalityStatus.SEARCH_INCOMPLETE
+    assert unknown.optimality_label == "Поиск не завершён"
+    assert unknown.measures == []
 
 
 def test_t10_and_t16_preview_is_readonly_and_detects_stale_plan() -> None:

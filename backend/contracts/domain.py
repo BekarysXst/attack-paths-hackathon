@@ -171,6 +171,9 @@ class ModelEvaluationResult(StrictModel):
     conditional_paths: list[AttackPath] = Field(default_factory=list)
     found_confirmed_count: int = Field(ge=0)
     found_conditional_count: int = Field(ge=0)
+    # Every found path, also those cut from the lists above. Compare results by these only.
+    confirmed_path_ids: list[str] = Field(default_factory=list)
+    conditional_path_ids: list[str] = Field(default_factory=list)
     evaluation_notes: list[str] = Field(default_factory=list)
 
 

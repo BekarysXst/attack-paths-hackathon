@@ -32,7 +32,7 @@ from backend.model.edges import AttackGraph, Edge, Holder, State, build_attack_g
 from backend.model.facts_index import build_index
 from backend.model.provenance import goal_reachable, minimal_weakness_sets
 
-DEFAULT_MAX_OPERATIONS = 5_000_000
+DEFAULT_MAX_OPERATIONS = 25_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,6 +253,7 @@ def evaluate_model(
     confirmed = minimal_weakness_sets(
         certain, graph, mech_bit, start, goal.target_node, need_admin, max_operations
     )
+    confirmed_masks = list(confirmed.masks)
     if len(certain) == len(graph.edges):
         conditional_masks: list[int] = []
         aborted = confirmed.aborted
@@ -264,6 +265,21 @@ def evaluate_model(
             m for m in possible.masks if not any(c & m == c for c in confirmed.masks)
         ]
         aborted = confirmed.aborted or possible.aborted
+        if confirmed.aborted:
+            # A set missing from an unfinished list may still need no assumption at all.
+            sure = [
+                m
+                for m in conditional_masks
+                if goal_reachable(
+                    [e for e in certain if mech_bit[e.mech] & m],
+                    graph,
+                    start,
+                    goal.target_node,
+                    need_admin,
+                )
+            ]
+            confirmed_masks += sure
+            conditional_masks = [m for m in conditional_masks if m not in sure]
 
     def build(masks: Sequence[int], edges: Sequence[Edge], status: PathStatus) -> list[AttackPath]:
         paths = []
@@ -284,7 +300,7 @@ def evaluate_model(
             )
         return sorted(paths, key=lambda p: (p.complexity_score, p.id))
 
-    confirmed_paths = build(confirmed.masks, certain, PathStatus.CONFIRMED)
+    confirmed_paths = build(confirmed_masks, certain, PathStatus.CONFIRMED)
     conditional_paths = build(conditional_masks, graph.edges, PathStatus.CONDITIONAL)
     found_confirmed, found_conditional = len(confirmed_paths), len(conditional_paths)
     truncated = aborted or found_confirmed > max_paths or found_conditional > max_paths
@@ -326,6 +342,8 @@ def evaluate_model(
         conditional_paths=conditional_paths[:max_paths],
         found_confirmed_count=found_confirmed,
         found_conditional_count=found_conditional,
+        confirmed_path_ids=[p.id for p in confirmed_paths],
+        conditional_path_ids=[p.id for p in conditional_paths],
         evaluation_notes=notes,
     )
 
