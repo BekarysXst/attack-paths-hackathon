@@ -146,6 +146,9 @@ def start_round(state: AppState, body: RoundStartRequest, moment: Moment) -> Jur
                 return present_round(state, active)
             raise conflict("Раунд уже идёт. Завершите или остановите его, затем начните новый")
 
+        if state.actions.busy():
+            raise conflict("Команда с экрана ещё выполняется. Начните раунд через несколько секунд")
+
         baseline = state.db.get_snapshot(body.baseline_snapshot_id)
         if baseline is None:
             raise not_found("Исходный снимок не найден")
