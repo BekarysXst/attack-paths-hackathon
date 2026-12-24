@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import urllib.error
+from dataclasses import replace
 from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
@@ -366,6 +367,51 @@ def test_refused_account_opens_nothing(tmp_path: Path, monkeypatch: pytest.Monke
     assert agent.collect_authorized_keys([account], {}, {"ops"}) == []
     assert agent.collect_local_accounts([account], {"ops"})[0]["pwd_login"] == "locked"
     assert agent.collect_local_accounts([account])[0]["pwd_login"] == "enabled"
+
+
+@pytest.mark.parametrize(
+    ("place", "mode", "ignored"),
+    [
+        (".ssh/authorized_keys", 0o666, True),
+        (".ssh", 0o777, True),
+        (".", 0o777, True),
+        (".ssh/authorized_keys", 0o660, False),  # Debian allows a private group: keep the path
+        (".ssh/authorized_keys", 0o644, False),
+    ],
+)
+def test_file_writable_by_everyone_is_ignored_like_sshd_does(
+    tmp_path: Path, place: str, mode: int, ignored: bool
+) -> None:
+    account = replace(_account(tmp_path), uid=os.getuid())
+    home = Path(account.home)
+    (home / ".ssh" / "authorized_keys").write_text(_public_line() + "\n", encoding="utf-8")
+    for item in (home, home / ".ssh"):
+        item.chmod(0o700)
+    (home / place).chmod(mode)
+    assert len(agent.collect_authorized_keys([account], {})) == 1, "StrictModes is not certain"
+    found = agent.collect_authorized_keys([account], {}, strict_modes=True)
+    assert (found == []) is ignored
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root is a trusted owner")
+def test_file_of_a_foreign_owner_is_ignored(tmp_path: Path) -> None:
+    account = replace(_account(tmp_path), uid=os.getuid() + 1)
+    keys = Path(account.home) / ".ssh" / "authorized_keys"
+    keys.write_text(_public_line() + "\n", encoding="utf-8")
+    keys.chmod(0o600)
+    assert agent.collect_authorized_keys([account], {}, strict_modes=True) == []
+
+
+@pytest.mark.parametrize(("value", "pending"), [("yes", False), ("no", False), ("yes", True)])
+def test_strict_modes_is_believed_only_after_the_reload(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: str, pending: bool
+) -> None:
+    _patch_sshd(monkeypatch, lambda _argv: (0, _sshd_t() + f"strictmodes {value}\n"), [LISTENER])
+    monkeypatch.setattr(
+        agent, "_reload_pending", lambda *_a, strict=False: pending if strict else False
+    )
+    state = agent.query_sshd([_account(tmp_path)], [])
+    assert state.strict_modes is (value == "yes" and not pending)
 
 
 def test_match_local_port_does_not_blind_the_node(
